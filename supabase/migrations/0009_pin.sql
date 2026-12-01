@@ -114,3 +114,43 @@ end $$;
 -- PostgREST caches the exposed function list; without this the app's first
 -- calls can 404 even though the functions exist.
 notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------------
+-- Privilege hardening.
+--
+-- PostgreSQL grants EXECUTE on new functions to PUBLIC by default, and Supabase
+-- exposes every public function through PostgREST. Without this, the browser's
+-- anon key could call create_file / void_transaction directly and bypass api()
+-- and its session check. The Next.js server is the only intended caller and
+-- uses the service_role key, so revoke PUBLIC and grant service_role only.
+-- ---------------------------------------------------------------------------
+do $$
+declare r record;
+begin
+  for r in
+    select p.oid::regprocedure as sig
+      from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+  loop
+    execute format('revoke all on function %s from public', r.sig);
+    if exists (select 1 from pg_roles where rolname = 'anon') then
+      execute format('revoke all on function %s from anon', r.sig);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then
+      execute format('revoke all on function %s from authenticated', r.sig);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'service_role') then
+      execute format('grant execute on function %s to service_role', r.sig);
+    end if;
+  end loop;
+end $$;
+
+-- The SQL gateways stay restricted to the server.
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    execute 'grant execute on function public.exec_script(text) to service_role';
+    execute 'grant execute on function public.exec_sql(text, jsonb) to service_role';
+    execute 'grant execute on function public.exec_one(text, text) to service_role';
+  end if;
+end $$;
