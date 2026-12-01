@@ -1,0 +1,259 @@
+/* Design tokens — Arabic-first, RTL, Excel-like density, light + dark. */
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Cairo Variable', 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-numeric: 'Inter Variable', ui-monospace, 'SFMono-Regular', monospace;
+
+  --color-ink-50: #f6f8fb;
+  --color-ink-100: #eef2f7;
+  --color-ink-200: #e2e8f0;
+  --color-ink-300: #cbd5e1;
+  --color-ink-400: #94a3b8;
+  --color-ink-500: #64748b;
+  --color-ink-600: #475569;
+  --color-ink-700: #334155;
+  --color-ink-800: #1e293b;
+  --color-ink-900: #0f172a;
+
+  --color-brand-50: #eef7f4;
+  --color-brand-100: #d6ece5;
+  --color-brand-200: #aed9cc;
+  --color-brand-300: #7cbfad;
+  --color-brand-400: #4b9f8b;
+  --color-brand-500: #2f836f;
+  --color-brand-600: #21695a;
+  --color-brand-700: #1a5347;
+  --color-brand-800: #16423a;
+  --color-brand-900: #123631;
+
+  --color-profit: #15803d;
+  --color-loss: #b91c1c;
+  --color-due: #c2410c;
+  --color-paid: #1d4ed8;
+  --color-archived: #6b7280;
+
+  --radius-cell: 0.375rem;
+  --shadow-pop: 0 18px 40px -18px rgb(15 23 42 / 0.35), 0 4px 12px -6px rgb(15 23 42 / 0.18);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-ink-50 text-ink-800 antialiased;
+    font-family: var(--font-sans);
+    font-feature-settings: 'ss01', 'cv11';
+  }
+  .dark body {
+    @apply bg-ink-900 text-ink-100;
+  }
+  ::selection {
+    @apply bg-brand-200 text-brand-900;
+  }
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-brand-400);
+    outline-offset: 1px;
+  }
+  /* Numeric inputs: keep digits LTR even in RTL layouts. */
+  .num {
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
+    direction: ltr;
+    unicode-bidi: isolate;
+    text-align: right;
+  }
+  .ltr-force {
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-ink-200 bg-white;
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  }
+  .dark .card {
+    @apply border-ink-700 bg-ink-800;
+  }
+  .btn {
+    @apply inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-ink-200 bg-white px-3 text-sm font-medium text-ink-700 transition;
+    @apply hover:border-ink-300 hover:bg-ink-50 active:scale-[.985] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .dark .btn {
+    @apply border-ink-600 bg-ink-800 text-ink-100 hover:bg-ink-700;
+  }
+  .btn-primary {
+    @apply border-transparent bg-brand-600 text-white hover:border-transparent hover:bg-brand-700;
+  }
+  .dark .btn-primary {
+    @apply bg-brand-500 text-white hover:bg-brand-400;
+  }
+  .btn-danger {
+    @apply border-transparent bg-loss/10 text-loss hover:border-transparent hover:bg-loss/20;
+  }
+  .btn-ghost {
+    @apply border-transparent bg-transparent hover:bg-ink-100;
+  }
+  .dark .btn-ghost {
+    @apply hover:bg-ink-700;
+  }
+  .btn-xs {
+    @apply h-7 gap-1 rounded-md px-2 text-xs;
+  }
+  .btn-sm {
+    @apply h-8 rounded-md px-2.5 text-[13px];
+  }
+  .input {
+    @apply h-9 w-full rounded-lg border border-ink-200 bg-white px-2.5 text-sm text-ink-800 outline-none transition;
+    @apply placeholder:text-ink-400 focus:border-brand-400 focus:ring-2 focus:ring-brand-100;
+  }
+  .dark .input {
+    @apply border-ink-600 bg-ink-900 text-ink-100 focus:ring-brand-900;
+  }
+  .input-sm {
+    @apply h-8 px-2 text-[13px];
+  }
+  .label {
+    @apply mb-1 block text-xs font-medium text-ink-500;
+  }
+  .dark .label {
+    @apply text-ink-300;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold leading-5;
+  }
+  .kpi {
+    @apply flex flex-col gap-0.5 rounded-xl border border-ink-200 bg-white px-3 py-2.5;
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  }
+  .dark .kpi {
+    @apply border-ink-700 bg-ink-800;
+  }
+  .kpi-label {
+    @apply text-[11px] font-medium text-ink-500;
+  }
+  .dark .kpi-label {
+    @apply text-ink-300;
+  }
+  .kpi-value {
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
+    direction: ltr;
+    unicode-bidi: isolate;
+    @apply text-lg font-semibold text-ink-900;
+  }
+  .dark .kpi-value {
+    @apply text-white;
+  }
+  .skeleton {
+    @apply animate-pulse rounded-md bg-ink-200;
+  }
+  .dark .skeleton {
+    @apply bg-ink-700;
+  }
+}
+
+/* Spreadsheet grid */
+.grid-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.grid-table th,
+.grid-table td {
+  border-bottom: 1px solid var(--color-ink-200);
+  padding: 0.25rem 0.5rem;
+  white-space: nowrap;
+}
+.dark .grid-table th,
+.dark .grid-table td {
+  border-bottom-color: var(--color-ink-700);
+}
+.grid-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--color-ink-100);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-ink-600);
+  text-align: start;
+  border-bottom: 1px solid var(--color-ink-300);
+}
+.dark .grid-table thead th {
+  background: var(--color-ink-700);
+  color: var(--color-ink-100);
+  border-bottom-color: var(--color-ink-600);
+}
+.grid-table tbody tr:hover td {
+  background: color-mix(in oklab, var(--color-brand-50) 55%, transparent);
+}
+.dark .grid-table tbody tr:hover td {
+  background: color-mix(in oklab, var(--color-brand-900) 45%, transparent);
+}
+.sticky-col-end {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 2;
+  background: inherit;
+}
+.sticky-col-start {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+}
+.grid-table td.cell-edit {
+  padding: 0;
+}
+.cell-input {
+  width: 100%;
+  height: 100%;
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  background: #fff;
+  border: 2px solid var(--color-brand-400);
+  border-radius: 2px;
+  outline: none;
+  font-size: 13px;
+}
+.dark .cell-input {
+  background: var(--color-ink-900);
+  color: #fff;
+}
+
+/* Scrollbars */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-ink-300) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--color-ink-300);
+  border-radius: 999px;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #fff !important;
+  }
+  .card {
+    border-color: #cbd5e1;
+    box-shadow: none;
+  }
+}
