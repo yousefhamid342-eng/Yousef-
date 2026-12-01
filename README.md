@@ -98,6 +98,9 @@ A placeholder left unbound raises `UNBOUND_PARAM` rather than silently binding `
   فلا يمكن لمفتاح المتصفح العام استدعاء أي دالة مالية يتجاوز `api()`.
 - `api()` يتحقق من الجلسة أولًا؛ أي نداء بلا جلسة يُرفض بـ `AUTH_REQUIRED`.
 - كل الدوال `SECURITY DEFINER` مثبَّتة على `search_path = public, pg_temp`.
+- حذف ملف متاح فقط للملفات التي ليس لها حركات مالية؛ وإلا فالأرشفة هي الخيار.
+  عند الحذف تُلغى فاتورة الملف بقيود عكسية، ويبقى القيدان في دفتر اليومية
+  (بلا ارتباط بالملف) مع رقم الملف في الوصف، فلا تضيع ذمة رقابية.
 - البوّابات (`exec_script`, `exec_sql`, `exec_one`) للخادم فقط.
 - الربط بالاسم (`:name`) وليس بدمج النصوص: النصوص تُدرج كقيم escaped، والكائنات تمرّ كـ `jsonb`.
   أي `placeholders` غير مربوطة تُرفض بـ `UNBOUND_PARAM` بدل أن تصبح `NULL` صامتًا.
@@ -140,9 +143,9 @@ src/
     server/               sql-runner.ts (driver) · auth.ts
     client/               api.ts · hooks.ts
     shared/               columns.ts · format.ts · types.ts · labels.ts
-supabase/migrations/      0001 … 0010 (schema → engine → views → APIs → reports → auth → gateway)
+supabase/migrations/      0001 … 0011 (schema → engine → views → APIs → reports → auth → gateway → file delete)
 src/db/tests/run.ts       68 engine assertions (npx tsx src/db/tests/run.ts)
-src/db/tests/gateway.mts  19 binding assertions (npx tsx src/db/tests/gateway.mts)
+src/db/tests/gateway.mts  26 binding + delete assertions (npx tsx src/db/tests/gateway.mts)
                            both: npm run verify
 ```
 
