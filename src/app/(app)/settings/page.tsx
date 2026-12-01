@@ -6,6 +6,7 @@ import { pushToast, useRpc } from '@/lib/client/hooks';
 import { useApp } from '@/components/app-shell';
 import { Badge, Button, Field, Icon, Input, Select, SkeletonRows, Switch } from '@/components/ui';
 import { money, parseAmount, formatDate } from '@/lib/shared/format';
+import { UsersPanel } from '@/components/users-panel';
 
 export default function SettingsPage() {
   const { boot, refreshBoot, setMode, mode } = useApp();
@@ -98,6 +99,8 @@ export default function SettingsPage() {
           </div>
         </section>
       </div>
+
+      {boot?.user?.role === 'admin' && <UsersPanel meId={boot.user.id} />}
 
       <section className="card overflow-hidden">
         <div className="border-b border-ink-200 px-2.5 py-1.5 text-[12px] font-semibold dark:border-ink-700">سجل التدقيق (آخر 60 عملية)</div>

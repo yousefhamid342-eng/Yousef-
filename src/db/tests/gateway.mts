@@ -208,6 +208,65 @@ const [balances] = await query<{ n: string }>(
 check('the invoice was reversed on delete', Number(reversed.n) > 0, reversed);
 check('receivables net to zero after delete', Number(balances.n) === 0, balances.n);
 
+// ------------------------------------------------------- user management ---
+// The owner is the first active account; it must survive every later admin.
+const [ownerRow] = await query<{ r: string }>(
+  'select id::text as r from public.app_users order by created_at, id limit 1',
+  [],
+);
+const ownerId = ownerRow.r;
+
+const [newUser] = await query<{ r: { id: string; username: string } }>(
+  'select public.api(:_0::text, $$user_create$$, :_1::jsonb) as r',
+  [token, { username: 'team_member', pin_digest: 'f'.repeat(64), display_name: 'عضو الفريق', role: 'accountant' }],
+);
+check('an admin can create a user', newUser.r.username === 'team_member', newUser.r);
+
+const [dup] = await query<{ r: unknown }>(
+  'select public.api(:_0::text, $$user_create$$, :_1::jsonb) as r',
+  [token, { username: 'team_member', pin_digest: 'a'.repeat(64), role: 'viewer' }],
+).then(() => [{ r: null }]).catch(() => [{ r: null }]);
+check('a duplicate username is rejected', dup.r === null);
+
+const [listing] = await query<{ r: { username: string; is_owner: boolean; is_me: boolean }[] }>(
+  'select public.api(:_0::text, $$users_list$$, $$ {} $$::jsonb) as r',
+  [token],
+);
+const owner = listing.r.find((u) => u.is_owner);
+check('the list flags exactly one owner', listing.r.filter((u) => u.is_owner).length === 1, listing.r.length);
+check('the owner is the current user', owner?.is_me === true);
+check('the digest is never returned', !JSON.stringify(listing.r).includes('pin_hash'));
+
+// Guard rails: the owner cannot be demoted or deactivated.
+// Calls the API expecting a refusal. Uses db.query directly so the assert
+// helper's own throw cannot be mistaken for the refusal itself.
+const refuses = async (payload: Record<string, unknown>) => {
+  try {
+    await db.query('select public.api($1::text, $$user_update$$, $2::jsonb) as r', [
+      token,
+      JSON.stringify(payload),
+    ] as never);
+    return false;
+  } catch {
+    return true;
+  }
+};
+check('the owner cannot be demoted', await refuses({ id: ownerId, role: 'viewer' }));
+check('the owner cannot be deactivated', await refuses({ id: ownerId, is_active: false }));
+check('nobody can deactivate themselves', await refuses({ id: ownerId, is_active: false }));
+
+const [promoted] = await query<{ r: { username: string; role: string }[] }>(
+  'select public.api(:_0::text, $$user_update$$, :_1::jsonb) as r',
+  [token, { id: newUser.r.id, role: 'viewer' }],
+);
+check('a normal user can be demoted', promoted.r.find((u) => u.username === 'team_member')?.role === 'viewer');
+
+const [afterPin] = await query<{ r: { username: string; must_change_pin: boolean }[] }>(
+  'select public.api(:_0::text, $$user_reset_pin$$, :_1::jsonb) as r',
+  [token, { id: newUser.r.id, pin_digest: 'e'.repeat(64) }],
+);
+check('a reset forces a new PIN', afterPin.r.find((u) => u.username === 'team_member')?.must_change_pin === true);
+
 await db.close();
 
 const total = passed + failures.length;

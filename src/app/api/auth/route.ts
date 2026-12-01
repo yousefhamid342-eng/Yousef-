@@ -5,6 +5,7 @@ import {
   changePin,
   clearSessionCookie,
   currentSession,
+  hashPin,
   login,
   logout,
   userCount,
@@ -52,6 +53,21 @@ export async function POST(req: NextRequest) {
     if (action === 'login') {
       const res = await login({ username: body.username ?? '', pin: body.pin ?? '' });
       return NextResponse.json({ data: res });
+    }
+    if (action === 'pin_digest') {
+      // The pepper lives only on the server, so the browser cannot compute the
+      // digest itself. Admin-only: creating users requires an admin session.
+      const session = await currentSession();
+      if (!session) throw new ApiError('AUTH_REQUIRED', 'يجب تسجيل الدخول', 401);
+      if (session.user.role !== 'admin') {
+        throw new ApiError('FORBIDDEN', 'هذه العملية متاحة لمدير النظام فقط', 403);
+      }
+      const username = (body.username ?? '').trim().toLowerCase();
+      const pin = body.pin ?? '';
+      if (!/^[a-z0-9._-]{3,32}$/.test(username) || !/^\d{4,8}$/.test(pin)) {
+        throw new ApiError('VALIDATION', 'بيانات غير صحيحة', 422);
+      }
+      return NextResponse.json({ data: { digest: hashPin(pin, username) } });
     }
     if (action === 'logout') {
       await logout();
