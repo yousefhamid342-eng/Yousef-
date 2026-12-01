@@ -73,7 +73,22 @@ Two interchangeable drivers, chosen automatically:
 
 Either way the app **applies `supabase/migrations/*.sql` itself**, tracked in `_afa_migrations`.
 `npm run build` runs `scripts/migrate.mjs` first, so a deployment starts against an up-to-date
-schema and every migration step appears in the build log.
+schema and every migration step appears in the build log. The whole pending batch is sent in one
+`apply_migrations(files)` request, so a fresh database needs a single round trip.
+
+### Parameter binding
+SQL reaching Postgres by RPC is **bound, never concatenated**. `exec_sql(query, params)` accepts a
+JSON object of values and substitutes `:name` placeholders:
+
+| JSON value | Becomes |
+|---|---|
+| string | `'…'` with quotes escaped (`quote_literal`) |
+| number / boolean | inlined as-is |
+| `null` | `NULL` |
+| object / array | `($1 -> 'key')::jsonb` |
+
+Strings never round-trip through `jsonb`, so hashes, tokens and searches keep their exact bytes.
+A placeholder left unbound raises `UNBOUND_PARAM` rather than silently binding `NULL`.
 
 `/health` reports the active driver and which credential variable names the process can see
 (never the values) — the fastest way to confirm a deployment is on Supabase.
@@ -84,6 +99,8 @@ schema and every migration step appears in the build log.
 - `api()` يتحقق من الجلسة أولًا؛ أي نداء بلا جلسة يُرفض بـ `AUTH_REQUIRED`.
 - كل الدوال `SECURITY DEFINER` مثبَّتة على `search_path = public, pg_temp`.
 - البوّابات (`exec_script`, `exec_sql`, `exec_one`) للخادم فقط.
+- الربط بالاسم (`:name`) وليس بدمج النصوص: النصوص تُدرج كقيم escaped، والكائنات تمرّ كـ `jsonb`.
+  أي `placeholders` غير مربوطة تُرفض بـ `UNBOUND_PARAM` بدل أن تصبح `NULL` صامتًا.
 
 ```bash
 SUPABASE_URL=https://<ref>.supabase.co \
@@ -123,8 +140,10 @@ src/
     server/               sql-runner.ts (driver) · auth.ts
     client/               api.ts · hooks.ts
     shared/               columns.ts · format.ts · types.ts · labels.ts
-supabase/migrations/      0001 … 0009 (schema → engine → views → APIs → reports → auth)
+supabase/migrations/      0001 … 0010 (schema → engine → views → APIs → reports → auth → gateway)
 src/db/tests/run.ts       68 engine assertions (npx tsx src/db/tests/run.ts)
+src/db/tests/gateway.mts  19 binding assertions (npx tsx src/db/tests/gateway.mts)
+                           both: npm run verify
 ```
 
 ### JSON API
