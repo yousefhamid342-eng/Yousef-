@@ -68,11 +68,22 @@ Two interchangeable drivers, chosen automatically:
 
 | Driver | When | Notes |
 |---|---|---|
-| `local` | no Supabase env vars | embedded PostgreSQL (PGlite, `.data/pg`) — used by the live preview |
-| `supabase` | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set | real Postgres via PostgREST RPC |
+| `local` | no Supabase credentials visible | embedded PostgreSQL (PGlite, `.data/pg`) — offline / live preview |
+| `supabase` | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` (or `NEXT_PUBLIC_` / `SUPABASE_SERVICE_KEY` variants) | real Postgres via PostgREST RPC |
 
-Either way the app **applies `supabase/migrations/*.sql` itself** on first request, tracked in
-`_afa_migrations`. A brand-new Supabase project configures itself — no manual SQL step.
+Either way the app **applies `supabase/migrations/*.sql` itself**, tracked in `_afa_migrations`.
+`npm run build` runs `scripts/migrate.mjs` first, so a deployment starts against an up-to-date
+schema and every migration step appears in the build log.
+
+`/health` reports the active driver and which credential variable names the process can see
+(never the values) — the fastest way to confirm a deployment is on Supabase.
+
+### الأمان / Security
+- كل الدوال تُنفَّذ بصلاحية `service_role` فقط. `PUBLIC` و`anon` و`authenticated` مسحوبة صلاحياتها،
+  فلا يمكن لمفتاح المتصفح العام استدعاء أي دالة مالية يتجاوز `api()`.
+- `api()` يتحقق من الجلسة أولًا؛ أي نداء بلا جلسة يُرفض بـ `AUTH_REQUIRED`.
+- كل الدوال `SECURITY DEFINER` مثبَّتة على `search_path = public, pg_temp`.
+- البوّابات (`exec_script`, `exec_sql`, `exec_one`) للخادم فقط.
 
 ```bash
 SUPABASE_URL=https://<ref>.supabase.co \
