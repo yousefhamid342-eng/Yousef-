@@ -18,6 +18,16 @@ begin
   end if;
 end $$;
 
+-- A user never has to pick a treasury: fall back to the active default for
+-- that currency, then to the first active treasury of that currency.
+create or replace function public.default_treasury(p_currency text)
+returns uuid language sql stable as $$
+  select id from public.treasuries
+   where is_active and currency = p_currency
+   order by is_default desc, created_at
+   limit 1
+$$;
+
 -- FIFO-allocation of a supplier payment against that file's unpaid costs.
 create or replace function public.allocate_supplier_payment(p_payment_id uuid)
 returns void language plpgsql as $$
@@ -80,6 +90,7 @@ declare
   v_customer uuid;
   v_tx_no bigint;
   v_existing uuid;
+  v_treasury uuid;
   v_key text := nullif(p->>'idempotency_key', '');
 begin
   perform public.require_user();
@@ -117,7 +128,8 @@ begin
     end if;
   end if;
 
-  perform public.assert_treasury(nullif(p->>'treasury_id', '')::uuid, v_cur);
+  v_treasury := coalesce(nullif(p->>'treasury_id', '')::uuid, public.default_treasury(v_cur));
+  perform public.assert_treasury(v_treasury, v_cur);
   v_rate := public.resolve_rate(v_date, nullif(p->>'exchange_rate', '')::numeric);
   select * into v_pair from public.money_pair(v_amount, v_cur, v_rate);
 
@@ -131,7 +143,7 @@ begin
     v_type, nullif(p->>'subtype', ''), nullif(p->>'category', ''),
     nullif(btrim(coalesce(p->>'description', '')), ''),
     v_amount, v_cur, v_rate, v_pair.usd, v_pair.egp,
-    (p->>'treasury_id')::uuid, v_date,
+    v_treasury, v_date,
     coalesce((p->>'is_paid')::boolean, true), true,
     nullif(btrim(coalesce(p->>'person_name', '')), ''),
     nullif(btrim(coalesce(p->>'counterparty', '')), ''),

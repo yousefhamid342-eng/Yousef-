@@ -163,7 +163,7 @@ $$;
 create or replace function public.open_payables(p_limit int default 200)
 returns jsonb language sql stable as $$
   select coalesce(jsonb_agg(x), '[]'::jsonb) from (
-    select tr.id as cost_id, tr.tx_no, tr.tx_date, tr.description, tr.category,
+    select tr.id, tr.id as cost_id, tr.tx_no, tr.tx_date, tr.description, tr.category,
            tr.amount, tr.currency, tr.amount_usd, tr.amount_egp,
            greatest(tr.payable_usd - coalesce(al.paid_usd, 0), 0) as unpaid_usd,
            greatest(tr.payable_egp - coalesce(al.paid_egp, 0), 0) as unpaid_egp,

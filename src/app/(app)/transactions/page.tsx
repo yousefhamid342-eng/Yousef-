@@ -20,6 +20,7 @@ export default function TransactionsPage() {
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(today());
   const [treasuryId, setTreasuryId] = useState('');
+  const [formFileId, setFormFileId] = useState<string>('');
 
   const treasuries = (boot?.treasuries ?? []) as Treasury[];
   const files = useRpc<{ rows: any[] }>('files_report', {}, []);
@@ -207,7 +208,11 @@ export default function TransactionsPage() {
         <div className="space-y-2">
           <label className="block max-w-xs">
             <span className="label">الملف</span>
-            <Select id="file-picker" defaultValue="">
+            <Select
+              id="file-picker"
+              value={formFileId}
+              onChange={(e) => setFormFileId(e.target.value)}
+            >
               <option value="">بدون ملف (خزينة عامة)</option>
               {(files.data?.rows ?? []).map((f) => (
                 <option key={f.id} value={f.id}>{f.file_number} — {f.file_name}</option>
@@ -215,7 +220,8 @@ export default function TransactionsPage() {
             </Select>
           </label>
           <TransactionForm
-            fileId={null}
+            key={formFileId || 'no-file'}
+            fileId={formFileId || null}
             categories={boot?.categories ?? []}
             treasuries={treasuries}
             allowedKinds={['income', 'expense', 'cost', 'withdrawal', 'return']}

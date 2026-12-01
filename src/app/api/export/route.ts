@@ -41,9 +41,13 @@ export async function GET(req: NextRequest) {
     }
 
     if (kind === 'dashboard') {
-      const res = await apiCall<Record<string, unknown>>(session.token, 'dashboard_report', filters);
-      const totals = (res.totals ?? {}) as Record<string, number>;
-      const rows = Object.entries(totals).map(([k, v]) => ({ metric: k, value: v }));
+      const res = await apiCall<{ totals?: Record<string, number>; cash?: Record<string, number> }>(
+        session.token, 'dashboard', filters,
+      );
+      const rows = Object.entries({ ...(res.totals ?? {}), ...(res.cash ?? {}) }).map(([k, v]) => ({
+        metric: k,
+        value: v,
+      }));
       const columns = [
         { key: 'metric', label: 'المؤشر / Metric' },
         { key: 'value', label: 'القيمة / Value' },
