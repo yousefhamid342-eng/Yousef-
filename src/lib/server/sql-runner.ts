@@ -15,27 +15,57 @@ export type Driver = 'supabase' | 'local';
  * Integration-style prefixed ones), so accept all of them. The service key is
  * read on the server only and is never referenced from client code.
  */
-function env(...names: string[]): string {
+function env(...names: string[]): { value: string; used?: string } {
   for (const name of names) {
     const value = process.env[name];
-    if (value && value.trim()) return value.trim();
+    if (value && value.trim()) return { value: value.trim(), used: name };
   }
-  return '';
+  return { value: '' };
 }
 
-const SUPABASE_URL = env(
+const URL_ENV = env(
   'SUPABASE_URL',
   'NEXT_PUBLIC_SUPABASE_URL',
   'SUPABASE_PROJECT_URL',
   'SUPABASE_DB_URL_REST',
 );
-const SUPABASE_SERVICE_KEY = env(
+const KEY_ENV = env(
   'SUPABASE_SERVICE_ROLE_KEY',
   'SUPABASE_SERVICE_KEY',
   'SUPABASE_SECRET_KEY',
   'SUPABASE_SERVICE_ROLE',
   'SUPABASE_ADMIN_KEY',
 );
+
+const URL_CANDIDATES = [
+  'SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'SUPABASE_PROJECT_URL',
+  'SUPABASE_DB_URL_REST',
+];
+const KEY_CANDIDATES = [
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_SERVICE_KEY',
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_SERVICE_ROLE',
+  'SUPABASE_ADMIN_KEY',
+];
+
+/** Names (never values) of the credential variables this process can see. */
+export function driverDiagnostics() {
+  const present = KEY_CANDIDATES.filter((k) => !!process.env[k]);
+  return {
+    urlVariable: URL_ENV.used ?? null,
+    keyVariable: KEY_ENV.used ?? null,
+    candidates: Object.fromEntries(
+      [...URL_CANDIDATES, ...KEY_CANDIDATES].map((k) => [k, !!process.env[k]]),
+    ),
+    serviceKeyVisible: present.length > 0,
+  };
+}
+
+const SUPABASE_URL = URL_ENV.value;
+const SUPABASE_SERVICE_KEY = KEY_ENV.value;
 
 export const DRIVER: Driver = SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'supabase' : 'local';
 
