@@ -8,11 +8,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "prebuild": "node scripts/migrate.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "db:test": "tsx scripts/db-test.ts",
-    "db:verify": "tsx scripts/db-verify.ts"
+    "verify": "npx tsx src/db/tests/run.ts"
   },
   "dependencies": {
     "@fontsource-variable/cairo": "^5.3.0",
