@@ -10,6 +10,7 @@ import type { DashboardData, FilesReport } from '@/lib/shared/types';
 import { Badge, Button, Icon, ProgressBar, Select, SkeletonRows } from '@/components/ui';
 import { useApp } from '@/components/app-shell';
 import { DueReminders } from '@/components/due-reminders';
+import { BoxesGrid } from '@/components/boxes-panel';
 
 export function DashboardView() {
   const { boot, localCurrency } = useApp();
@@ -71,6 +72,11 @@ export function DashboardView() {
         <Kpi label="رصيد خزينة USD" value={moneyCompact(data?.cash.usd_balance ?? 0)} sub={`مكافئ ${moneyCompact(data?.cash.egp_equivalent ?? 0)} ${localCurrency}`} icon={<Icon.wallet />} />
         <Kpi label="رصيد خزينة EGP" value={moneyCompact(data?.cash.egp_balance ?? 0, 'EGP')} sub={`مكافئ ${moneyCompact(data?.cash.usd_equivalent ?? 0)} USD`} icon={<Icon.wallet />} />
       </div>
+
+      {/* every box on its own card — the request was explicit about this */}
+      <section className="card p-3">
+        <BoxesGrid />
+      </section>
 
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
         {/* profit waterfall / cost analysis */}
