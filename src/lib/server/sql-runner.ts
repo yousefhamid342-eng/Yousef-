@@ -106,19 +106,18 @@ function pendingMigrations(applied: Set<string>) {
 }
 
 /**
- * Supabase: the same migration files are the single source of truth. They are
- * idempotent and tracked in _afa_migrations, so a fresh project configures
- * itself on first request (no manual SQL console step).
+ * Supabase: the repo's migration files are the single source of truth. The
+ * whole pending batch is applied in one call (apply_migrations), so a fresh
+ * project configures itself even before its query gateway is reachable.
  */
 async function migrateSupabase() {
   const appliedRows = await supabaseJson<{ id: string }>('select id from public._afa_migrations');
   const applied = new Set(appliedRows.map((r) => r.id));
-  for (const { file, sql } of pendingMigrations(applied)) {
-    await supabaseScript(sql);
-    await supabaseScript(
-      `insert into public._afa_migrations(id) values (${quote(file)}) on conflict do nothing`,
-    );
-  }
+  const pending = pendingMigrations(applied);
+  if (pending.length === 0) return;
+  await supabaseRpc('apply_migrations', {
+    p_files: pending.map(({ file, sql }) => ({ id: file, sql })),
+  });
 }
 
 /** Ordered, idempotent migrations tracked in a private table. */
@@ -157,7 +156,15 @@ async function supabaseRpc(name: string, body: unknown): Promise<unknown> {
 
 /** Row-returning query (no migration side effects). */
 async function supabaseJson<T>(query: string, params: unknown[] = []): Promise<T[]> {
-  const json = (await supabaseRpc('exec_sql', { query, params })) as T[] | { message?: string };
+  // Bind positionally: $1..$n become :_0..:_{n-1}, supplied as named values.
+  // Objects stay jsonb objects (never re-serialised to text), which is what
+  // broke create_user with a NULL username.
+  const values: Record<string, unknown> = {};
+  for (let i = 0; i < params.length; i += 1) values[`_${i}`] = params[i];
+  const bound = query.replace(/\$(\d+)/g, (_match, index: string) => `:_${Number(index) - 1}`);
+  const json = (await supabaseRpc('exec_sql', { query: bound, params: values })) as
+    | T[]
+    | { message?: string };
   if (!Array.isArray(json)) throw new Error(json.message ?? 'Database error');
   return json;
 }
@@ -230,10 +237,12 @@ export async function apiCall<T = unknown>(
   fn: string,
   payload: unknown = {},
 ): Promise<T> {
+  // Keep the payload as an object: binding a JSON *string* made
+  // ($3::jsonb)->>'field' return NULL inside api(), so writes failed with 23502.
   return sqlJson<T>('select public.api($1::text, $2::text, $3::jsonb) as r', [
     token,
     fn,
-    JSON.stringify(payload ?? {}),
+    payload ?? {},
   ]);
 }
 

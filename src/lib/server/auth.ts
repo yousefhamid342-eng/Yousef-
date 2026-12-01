@@ -60,14 +60,16 @@ export async function bootstrapAdmin(input: {
     throw new ApiError('VALIDATION', 'الرقم السري يجب أن يكون من 4 إلى 8 أرقام', 400);
   }
   const digest = hashPin(input.pin, username);
+  // Pass the object itself: stringifying it made ($1::jsonb)->>'username'
+  // return NULL on the Supabase driver and the insert failed with 23502.
   await sqlJson('select public.create_user($1::jsonb) as r', [
-    JSON.stringify({
+    {
       username,
       pin_digest: digest,
       display_name: input.displayName ?? username,
       role: 'admin',
       must_change_pin: false,
-    }),
+    },
   ]);
   return login({ username, pin: input.pin });
 }
