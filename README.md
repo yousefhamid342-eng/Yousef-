@@ -1,1 +1,132 @@
-# Yousef-
+# المحاسبة المتقدمة للملفات — Advanced File Accounting
+
+نظام محاسبة ملفات (وظائف/مشاريع) بسهولة شبيهة بإكسل، لكنه يُشغّل محاسبة احترافية بالكامل خلف الكواليس.
+An Excel-simple file (job) accounting system that runs professional double-entry accounting automatically.
+
+**Stack:** Next.js 16 (App Router) · TypeScript · PostgreSQL / Supabase · JSON API · Vercel
+
+---
+
+## المبدأ الجوهري / Core principle
+
+> المستخدم يُدخل **مبلغًا وعملة وخزينة وتاريخًا ووصفًا** فقط. النظام يستنتج القيد المحاسبي الكامل،
+> يحوّل العملات بسعر تاريخي، يُحدّث الخزائن، ويُحدّث أرباح الملفات — دون أن يطلب من المستخدم حساب مدين/دائن.
+
+All financial math runs **server-side in PostgreSQL** with exact `NUMERIC` decimals — never floating point,
+never computed in the browser, never hardcoded.
+
+---
+
+## الميزات / Features
+
+### الوضع البسيط (الافتراضي) / Simple Mode (default)
+- **لوحة المعلومات** — إجمالي المبيعات، التكاليف الفعلية، الأرباح/الخسائر، أرصدة العملاء، أرصدة الخزائن (USD/EGP)، السحب الشخصي.
+- **الملفات** — جدول شبيه بإكسل بـ 26+ عمودًا، تعديل داخل الخلية، لصق صفوف من إكسل، أعمدة قابلة للإظهار/الإعادة ترتيب/الحفظ، تثبيت عمود رقم الملف، إجماليات تلقائية.
+- **الحركات (الإيرادات والمصروفات)** — إدخال سريع متعدد الصفوف، معاينة حية، تأكيد قبل الترحيل.
+- **الخزائن** — أرصدة USD/EGP تُحدّث تلقائيًا، تحويل عملة مربوط (ليس إيرادًا ولا مصروفًا)، رأس مال/إيداع، دفتر حركة.
+- **السحوبات الشخصية** — لكل شخص، مع المرتجعات، ولا تؤثر على ربحية الملفات.
+- **التقارير** — حسب الفترة/العملة/العميل/الحالة، تصدير CSV / JSON / Excel / PDF.
+
+### الوضع المتقدم / Advanced Mode
+دفتر اليومية، دفتر الأستاذ، شجرة الحسابات، ميزان المراجعة، الميزانية العمومية، الفترات المحاسبية، الإعدادات وسجل التدقيق.
+
+### محرك المحاسبة / Accounting engine
+- عملة أساس USD، وEGP كعملة عرض. كل حركة تحتفظ بسعر صرفها التاريخي ولا يُعاد حسابها أبدًا.
+- قيد مزدوج متوازن لكل عملية (`post_journal`)، مع منع الترحيل في فترة مقفلة.
+- التكاليف غير المدفوعة تُسجّل كالتزامات، ويُسوّى السداد بأولوية FIFO.
+- الترحيلات المُرحّلة غير قابلة للتعديل الصامت: الإلغاء يكتب قيدًا عكسيًا مرتبطًا (`void_transaction` / `correct_transaction`).
+- سجل تدقيق لكل عملية (`audit_log`).
+
+### المعادلات (على الخادم) / Server-authoritative formulas
+| المعادلة | الصيغة |
+|---|---|
+| الربح المتوقع | سعر البيع − التكلفة التقديرية |
+| الربح الفعلي | الإيراد المعترف به − التكلفة الفعلية |
+| فرق التكلفة | التقديرية − الفعلية |
+| عجز التكلفة | max(الفعلية − التقديرية, 0) — **ليس خسارة** |
+| وفر التكلفة | max(التقديرية − الفعلية, 0) |
+| الخسارة الفعلية | max(الفعلية − الإيراد, 0) |
+| رصيد العميل | max(الصافي المفوتر − المدفوعات, 0) |
+| الزيادة/الدفع الزائد | max(المدفوعات − المفوتر, 0) |
+| تكاليف غير مسددة | الالتزام المستحق − مدفوعات الموردين |
+| صافي التدفق النقدي للملف | المقبوضات − المدفوعات |
+
+---
+
+## التشغيل / Getting started
+
+```bash
+npm install
+npm run dev          # http://localhost:3000
+```
+
+أول تشغيل يطلب إنشاء مستخدم (PIN). بعد ذلك كل جلسة محمية بكوكي `httpOnly`.
+
+### قاعدة البيانات / Database
+
+Two interchangeable drivers, chosen automatically:
+
+| Driver | When | Notes |
+|---|---|---|
+| `local` | no Supabase env vars | embedded PostgreSQL (PGlite, `.data/pg`) — used by the live preview |
+| `supabase` | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set | real Postgres via PostgREST RPC |
+
+Either way the app **applies `supabase/migrations/*.sql` itself** on first request, tracked in
+`_afa_migrations`. A brand-new Supabase project configures itself — no manual SQL step.
+
+```bash
+SUPABASE_URL=https://<ref>.supabase.co \
+SUPABASE_SERVICE_ROLE_KEY=<service-role-key> \
+AFA_PIN_PEPPER=<long-random-secret> \
+npm run build && npm start
+```
+
+Manual push (optional): `bash scripts/push-migrations.sh`.
+
+### متغيرات البيئة / Environment variables
+| Variable | Purpose |
+|---|---|
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | server-only key (never exposed to the browser) |
+| `AFA_PIN_PEPPER` | server-side pepper for PIN digests — **set in production** |
+| `AFA_DATA_DIR` | optional path for the embedded database |
+
+---
+
+## المعمارية / Architecture
+
+```
+src/
+  app/
+    (app)/                ← protected route group (sidebar + guard)
+      page.tsx            dashboard
+      files/              spreadsheet + file workspace
+      transactions/  treasury/  withdrawals/  reports/
+      journal/  ledger/  accounts/  trial-balance/  balance-sheet/  periods/  settings/
+    api/auth/route.ts     setup · login · logout
+    api/rpc/route.ts      the single JSON API entry point
+    api/export/route.ts   csv · json · xlsx · pdf
+    login/                first-run + PIN login
+  components/             ui.tsx, app-shell.tsx, transaction-form.tsx, files-grid/*
+  lib/
+    server/               sql-runner.ts (driver) · auth.ts
+    client/               api.ts · hooks.ts
+    shared/               columns.ts · format.ts · types.ts · labels.ts
+supabase/migrations/      0001 … 0009 (schema → engine → views → APIs → reports → auth)
+src/db/tests/run.ts       68 engine assertions (npx tsx src/db/tests/run.ts)
+```
+
+### JSON API
+`POST /api/rpc` with `{ "fn": "<name>", "payload": {...} }` → `{ data }` or `{ error: { code, message } }`.
+Every operation goes through one SQL dispatcher (`public.api(token, fn, payload)`) which validates the
+session first, so no business logic can bypass authentication or the accounting engine.
+
+---
+
+## الاختبارات / Tests
+
+```bash
+npx tsx src/db/tests/run.ts     # 68 assertions — engine, balances, reports, void/reversal
+npx tsc --noEmit                # types
+npm run build                   # production build
+```
