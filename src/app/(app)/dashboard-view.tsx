@@ -9,6 +9,7 @@ import { txTypeLabel } from '@/lib/shared/labels';
 import type { DashboardData, FilesReport } from '@/lib/shared/types';
 import { Badge, Button, Icon, ProgressBar, Select, SkeletonRows } from '@/components/ui';
 import { useApp } from '@/components/app-shell';
+import { DueReminders } from '@/components/due-reminders';
 
 export function DashboardView() {
   const { boot, localCurrency } = useApp();
@@ -35,6 +36,7 @@ export function DashboardView() {
 
   return (
     <div className="space-y-3">
+      <DueReminders days={2} />
       {/* header */}
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>

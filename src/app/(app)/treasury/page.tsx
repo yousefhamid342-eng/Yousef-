@@ -8,6 +8,7 @@ import { Badge, Button, Field, Icon, Input, Modal, Select, SkeletonRows } from '
 import { money, num, formatDate, parseAmount, today, monthStart } from '@/lib/shared/format';
 import { txTypeLabel } from '@/lib/shared/labels';
 import type { Treasury } from '@/lib/shared/types';
+import { BoxesGrid } from '@/components/boxes-panel';
 
 type LedgerRow = {
   id: string; tx_no: number; tx_date: string; type: string; description: string;
@@ -48,6 +49,7 @@ export default function TreasuryPage() {
 
   return (
     <div className="space-y-3">
+      <BoxesGrid />
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-lg font-bold text-ink-900 dark:text-white">الخزينة</h1>

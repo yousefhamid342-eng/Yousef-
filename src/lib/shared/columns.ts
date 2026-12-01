@@ -53,6 +53,7 @@ export const FILE_COLUMNS: FieldColumn[] = [
   { key: 'file_name', label: 'اسم الملف', labelEn: 'File Name', type: 'text', editable: true, edit: 'text', noTotal: true, group: 'identity', width: 220, essential: true },
   { key: 'customer_name', label: 'اسم العميل', labelEn: 'Customer', type: 'text', editable: true, edit: 'text', noTotal: true, group: 'identity', width: 170, essential: true },
   { key: 'file_date', label: 'تاريخ الملف', labelEn: 'Date', type: 'date', editable: true, edit: 'date', noTotal: true, group: 'identity', width: 110, essential: true },
+  { key: 'due_date', label: 'موعد الدفع', labelEn: 'Due', type: 'date', editable: true, edit: 'date', noTotal: true, group: 'identity', width: 110, essential: true },
   { key: 'file_type', label: 'نوع الملف', labelEn: 'Type', type: 'text', editable: true, edit: 'text', noTotal: true, group: 'identity', width: 110 },
 
   // sales

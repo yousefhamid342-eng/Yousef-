@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { authApi, ApiClientError } from '@/lib/client/api';
 import { Button, Field, Icon, Input } from '@/components/ui';
@@ -97,6 +98,11 @@ export function LoginForm({ setupRequired }: { setupRequired: boolean }) {
           <p className="text-center text-[10px] leading-4 text-ink-400">
             جميع الحسابات محمية بجلسة على الخادم، ولا تُحفظ أي بيانات مالية في المتصفح.
           </p>
+        {!setupRequired && (
+            <Link href="/join" className="block text-center text-[11px] font-semibold text-brand-600">
+              معندكش حساب؟ اعمل حساب بالرابط
+            </Link>
+          )}
         </form>
       </div>
     </div>

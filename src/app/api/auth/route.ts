@@ -8,6 +8,8 @@ import {
   hashPin,
   login,
   logout,
+  register,
+  signupOpen,
   userCount,
 } from '@/lib/server/auth';
 import { dbHealth } from '@/lib/server/sql-runner';
@@ -23,6 +25,7 @@ export async function GET() {
     return NextResponse.json({
       data: {
         setupRequired: count === 0,
+        signupOpen: await signupOpen().catch(() => false),
         user: session?.user ?? null,
         driver: health.driver,
         dbOk: health.ok,
@@ -48,6 +51,11 @@ export async function POST(req: NextRequest) {
         pin: body.pin ?? '',
         displayName: body.display_name,
       });
+      return NextResponse.json({ data: res });
+    }
+    if (action === 'register') {
+      // Public by design: this is the shared join link.
+      const res = await register({ username: body.username ?? '', pin: body.pin ?? '' });
       return NextResponse.json({ data: res });
     }
     if (action === 'login') {
