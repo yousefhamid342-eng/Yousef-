@@ -49,16 +49,55 @@ const rpc = async (name, body) => {
 const dir = path.resolve(process.cwd(), 'supabase', 'migrations');
 const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
 
-// The gateway table must exist before anything else can be tracked.
+// The gateway table + readers must exist before anything else can be tracked.
 await rpc('exec_script', {
   q: `create table if not exists public._afa_migrations (
         id text primary key, applied_at timestamptz not null default now())`,
 });
 
+// A fresh project may not expose the query gateway yet; create it and tell
+// PostgREST to refresh its schema cache, otherwise every call returns 404.
+await rpc('exec_script', {
+  q: `create or replace function public.exec_one(q text, vals text)
+      returns jsonb language plpgsql security definer set search_path = public, pg_temp as $fn$
+      declare v_rows jsonb;
+      begin
+        execute 'select coalesce(jsonb_agg(to_jsonb(t)), ''[]''::jsonb) from (' || q || ') t'
+          into v_rows using vals::jsonb;
+        return coalesce(v_rows, '[]'::jsonb);
+      end $fn$;
+      create or replace function public.exec_sql(query text, params jsonb default '[]'::jsonb)
+      returns jsonb language plpgsql security definer set search_path = public, pg_temp as $fn$
+      declare v_sql text := query; v_i int; v_vals jsonb := '[]'::jsonb;
+              n int := jsonb_array_length(coalesce(params, '[]'::jsonb));
+      begin
+        for v_i in 0 .. n - 1 loop
+          v_vals := v_vals || jsonb_build_array(params -> v_i);
+          v_sql := replace(v_sql, '$' || (v_i + 1), '($1 -> ' || v_i || ')');
+        end loop;
+        if n = 0 then return public.exec_one(v_sql, '[]'); end if;
+        return public.exec_one(v_sql, v_vals::text);
+      end $fn$;
+      grant execute on function public.exec_one(text, text) to service_role;
+      grant execute on function public.exec_sql(text, jsonb) to service_role;
+      notify pgrst, 'reload schema';`,
+});
+
+/** exec_sql with a short retry: the PostgREST cache reloads asynchronously. */
+const query = async (sql, params = [], attempts = 6) => {
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await rpc('exec_sql', { query: sql, params });
+    } catch (error) {
+      if (i === attempts - 1) throw error;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  return [];
+};
+
 const applied = new Set(
-  (await rpc('exec_sql', { query: 'select id from public._afa_migrations', params: [] })).map(
-    (r) => r.id,
-  ),
+  (await query('select id from public._afa_migrations')).map((r) => r.id),
 );
 
 let changed = 0;

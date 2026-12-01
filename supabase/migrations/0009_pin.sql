@@ -110,3 +110,7 @@ begin
     execute 'revoke all on function public.exec_sql(text, jsonb) from anon, authenticated';
   end if;
 end $$;
+
+-- PostgREST caches the exposed function list; without this the app's first
+-- calls can 404 even though the functions exist.
+notify pgrst, 'reload schema';
