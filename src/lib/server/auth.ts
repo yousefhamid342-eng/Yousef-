@@ -171,3 +171,45 @@ export class ApiError extends Error {
     this.status = status;
   }
 }
+
+/**
+ * Self sign-up from the shared link. The name is the login id, so it is kept
+ * exactly as typed (Arabic included) and the PIN is the member's own four
+ * digits. The role is decided in SQL (always the least privileged one), never
+ * by the caller.
+ */
+export async function register(input: { username: string; pin: string }) {
+  const username = input.username.trim().replace(/\s+/g, ' ');
+  if (!username) throw new ApiError('VALIDATION', 'اكتب اسمك', 400);
+  if ([...username].length < 2) throw new ApiError('VALIDATION', 'الاسم قصير جدًا', 400);
+  if ([...username].length > 40) throw new ApiError('VALIDATION', 'الاسم طويل جدًا', 400);
+  if (!/^\d{4}$/.test(input.pin)) {
+    throw new ApiError('VALIDATION', 'الرقم السري 4 أرقام بالضبط', 400);
+  }
+
+  const digest = hashPin(input.pin, username);
+  try {
+    await sqlJson('select public.public_register($1::jsonb) as r', [
+      { username, pin: input.pin, pin_digest: digest },
+    ]);
+  } catch (err) {
+    const msg = (err as Error).message ?? '';
+    if (msg.includes('23505') || msg.includes('CONFLICT')) {
+      throw new ApiError('CONFLICT', 'الاسم ده مستخدم بالفعل، جرّب اسم تاني', 409);
+    }
+    if (msg.includes('LIMIT')) {
+      throw new ApiError('LIMIT', 'وصل عدد الحسابات للحد الأقصى، كلّم المدير', 409);
+    }
+    if (msg.includes('VALIDATION')) {
+      throw new ApiError('VALIDATION', msg.replace(/^.*VALIDATION:\s*/, ''), 400);
+    }
+    throw err;
+  }
+  return login({ username, pin: input.pin });
+}
+
+/** Whether the join link still accepts new accounts. */
+export async function signupOpen(): Promise<boolean> {
+  const res = await sqlJson<{ open: boolean }>('select public.signup_open() as r', []);
+  return res?.open === true;
+}

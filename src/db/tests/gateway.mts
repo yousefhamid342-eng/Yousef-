@@ -138,7 +138,11 @@ const [boot] = await query<{ r: { categories: unknown[]; treasuries: unknown[] }
   [token],
 );
 check('api bootstrap returns categories', (boot.r.categories ?? []).length === 14, boot.r.categories);
-check('api bootstrap returns treasuries', (boot.r.treasuries ?? []).length === 2);
+check(
+  'api bootstrap returns treasuries',
+  (boot.r.treasuries ?? []).length === 9,
+  (boot.r.treasuries ?? []).map((t: { name: string }) => t.name),
+);
 
 const [made] = await query<{ r: { id: string; selling_price: string } }>(
   'select public.api(:_0::text, $$create_file$$, :_1::jsonb) as r',

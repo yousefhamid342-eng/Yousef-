@@ -7,6 +7,8 @@ import { useApp } from '@/components/app-shell';
 import { Badge, Button, Field, Icon, Input, Select, SkeletonRows, Switch } from '@/components/ui';
 import { money, parseAmount, formatDate } from '@/lib/shared/format';
 import { UsersPanel } from '@/components/users-panel';
+import { ChangeFeedPanel } from '@/components/change-feed-panel';
+import { DueReminders } from '@/components/due-reminders';
 
 export default function SettingsPage() {
   const { boot, refreshBoot, setMode, mode } = useApp();
@@ -100,7 +102,9 @@ export default function SettingsPage() {
         </section>
       </div>
 
+      {boot?.user?.role === 'admin' && <DueReminders days={2} />}
       {boot?.user?.role === 'admin' && <UsersPanel meId={boot.user.id} />}
+      {boot?.user?.role === 'admin' && <ChangeFeedPanel limit={60} />}
 
       <section className="card overflow-hidden">
         <div className="border-b border-ink-200 px-2.5 py-1.5 text-[12px] font-semibold dark:border-ink-700">سجل التدقيق (آخر 60 عملية)</div>

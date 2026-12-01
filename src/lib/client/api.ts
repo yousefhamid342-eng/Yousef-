@@ -41,7 +41,7 @@ export async function rpc<T = unknown>(fn: string, payload: unknown = {}): Promi
 }
 
 export async function authApi(
-  action: 'setup' | 'login' | 'logout' | 'change_pin',
+  action: 'setup' | 'login' | 'logout' | 'change_pin' | 'register' | 'pin_digest',
   body: Record<string, string> = {},
 ): Promise<any> {
   const res = await fetch('/api/auth', {

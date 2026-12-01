@@ -16,6 +16,7 @@ export type FileRow = {
   customer_id: string | null;
   customer_name: string;
   file_date: string;
+  due_date: string | null;
   status: 'draft' | 'open' | 'closed' | 'archived';
   notes: string | null;
   selling_currency: 'USD' | 'EGP';
