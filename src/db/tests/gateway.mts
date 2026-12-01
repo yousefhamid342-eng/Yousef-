@@ -162,6 +162,52 @@ const [report] = await query<{ r: { rows: unknown[] } }>(
 );
 check('api files_report sees the new file', (report.r.rows ?? []).length === 1);
 
+// ------------------------------------------------- deleting a file --------
+// Regression: delete_file used to fail with 23503 because the posted invoice
+// still referenced the file. The guard must report it as deletable first.
+const [guard] = await query<{ r: { can_delete: boolean; transaction_count: number } }>(
+  'select public.api(:_0::text, $$file_delete_guard$$, :_1::jsonb) as r',
+  [token, { id: made.r.id }],
+);
+check('guard reports a clean file as deletable', guard.r.can_delete === true, guard.r);
+
+const [removed] = await query<{ r: { deleted: string } }>(
+  'select public.api(:_0::text, $$delete_file$$, :_1::jsonb) as r',
+  [token, { id: made.r.id }],
+);
+check('api delete_file reports the deleted id', removed.r.deleted === made.r.id, removed.r);
+
+const [after] = await query<{ r: { rows: unknown[] } }>(
+  'select public.api(:_0::text, $$files_report$$, $$ {} $$::jsonb) as r',
+  [token],
+);
+check('the file is gone from files_report', (after.r.rows ?? []).length === 0);
+
+const [rowGone] = await query<{ r: number }>(
+  'select count(*)::int as r from public.files where id = :_0::uuid',
+  [made.r.id],
+);
+check('the files row is really deleted', Number(rowGone.r) === 0);
+
+// The file_id is nulled so the row can go, but the entry itself survives.
+const [ledger] = await query<{ r: number }>(
+  'select count(*)::int as r from public.journal_entries where memo like $$%[%$$',
+  [],
+);
+check('the audit ledger keeps its entries', Number(ledger.r) > 0, ledger.r);
+
+// Deleting must cancel the revenue it had recognised, not leave it in the books.
+const [reversed] = await query<{ n: number }>(
+  'select count(*)::int as n from public.journal_entries where is_reversal and memo like $$%[%$$',
+  [],
+);
+const [balances] = await query<{ n: string }>(
+  `select coalesce(sum(debit - credit), 0)::text as n from public.journal_lines where account_code = '1100'`,
+  [],
+);
+check('the invoice was reversed on delete', Number(reversed.n) > 0, reversed);
+check('receivables net to zero after delete', Number(balances.n) === 0, balances.n);
+
 await db.close();
 
 const total = passed + failures.length;

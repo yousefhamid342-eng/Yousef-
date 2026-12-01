@@ -26,6 +26,8 @@ export function FileWorkspace({ fileId, add, pay, edit }: { fileId: string; add?
   const [payTarget, setPayTarget] = useState<string | null>(pay ?? null);
   const [voidTarget, setVoidTarget] = useState<any | null>(null);
   const [closing, setClosing] = useState(false);
+  const [deleting, setDeleting] = useState<{ canDelete: boolean; reason: string | null; transactions: number } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const file = data?.file;
   const cats = boot?.categories ?? [];
@@ -80,6 +82,37 @@ export function FileWorkspace({ fileId, add, pay, edit }: { fileId: string; add?
     }
   };
 
+  // Ask the database first: a file with financial activity may only be archived,
+  // and we want to say so before the user confirms anything.
+  const askDelete = async () => {
+    try {
+      const guard = await rpc<{ can_delete: boolean; reason: string | null; transaction_count: number }>(
+        'file_delete_guard',
+        { id: file.id },
+      );
+      setDeleting({
+        canDelete: guard.can_delete,
+        reason: guard.reason,
+        transactions: guard.transaction_count,
+      });
+    } catch (e) {
+      pushToast('error', 'تعذر فحص الملف', (e as Error).message);
+    }
+  };
+
+  const doDelete = async () => {
+    setDeleteBusy(true);
+    try {
+      await rpc('delete_file', { id: file.id });
+      pushToast('success', 'تم حذف الملف');
+      router.push('/files');
+    } catch (e) {
+      pushToast('error', 'تعذر حذف الملف', (e as Error).message);
+      setDeleteBusy(false);
+      setDeleting(null);
+    }
+  };
+
   const doClose = async () => {
     try {
       await rpc(file.status === 'closed' ? 'reopen_file' : 'close_file', { id: file.id });
@@ -118,6 +151,9 @@ export function FileWorkspace({ fileId, add, pay, edit }: { fileId: string; add?
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setClosing(true)}>
             <Icon.lock /> {file.status === 'closed' ? 'إعادة فتح' : 'إقفال'}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={askDelete} className="text-[var(--color-loss)]">
+            <Icon.trash /> حذف
           </Button>
         </div>
       </div>
@@ -390,6 +426,21 @@ export function FileWorkspace({ fileId, add, pay, edit }: { fileId: string; add?
           ? 'سيتم السماح بإضافة حركات جديدة على الملف.'
           : 'بعد الإقفال يظل بالإمكان العرض والطباعة، ويمكن إعادة الفتح لاحقًا. الحركات المُرحّلة لا تتعارض مع الإقفال.'}
         confirmLabel={file.status === 'closed' ? 'إعادة فتح' : 'إقفال'}
+      />
+      <ConfirmDialog
+        open={!!deleting}
+        onClose={() => setDeleting(null)}
+        onConfirm={deleting?.canDelete ? doDelete : () => setDeleting(null)}
+        tone={deleting?.canDelete ? 'danger' : 'default'}
+        title={deleting?.canDelete ? 'حذف الملف' : 'لا يمكن حذف هذا الملف'}
+        body={
+          !deleting
+            ? ''
+            : deleting.canDelete
+              ? `سيتم حذف الملف ${file.file_number} نهائيًا. لا يمكن التراجع عن هذه الخطوة.`
+              : `${deleting.reason ?? ''} يبقى الملف متاحًا للعرض، ويمكنك أرشفته بدل الحذف.`
+        }
+        confirmLabel={deleting?.canDelete ? (deleteBusy ? 'جارٍ الحذف…' : 'حذف نهائي') : 'فهمت'}
       />
       <Tip label="" ><span /></Tip>
     </div>

@@ -69,6 +69,9 @@ export function FilesGrid({
   const [dirty, setDirty] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'close' | 'archive' | 'delete' | 'reopen'; row: FileRow } | null>(null);
+  // Result of the pre-flight check for a delete, so the dialog can explain a
+  // refusal instead of failing after the user has already confirmed.
+  const [deleteGuard, setDeleteGuard] = useState<{ canDelete: boolean; reason: string | null } | null>(null);
   const debouncedSearch = useDebounced(filters.search);
 
   const activeFilters = useMemo(
@@ -251,6 +254,17 @@ export function FilesGrid({
     Object.entries(activeFilters).forEach(([k, v]) => { if (v) params[k] = String(v); });
     downloadExport(params);
   }
+
+  const askDelete = async (row: FileRow) => {
+    setDeleteGuard(null);
+    setConfirm({ kind: 'delete', row });
+    try {
+      const guard = await rpc<{ can_delete: boolean; reason: string | null }>('file_delete_guard', { id: row.id });
+      setDeleteGuard({ canDelete: guard.can_delete, reason: guard.reason });
+    } catch {
+      setDeleteGuard({ canDelete: true, reason: null });
+    }
+  };
 
   const doConfirm = async () => {
     if (!confirm) return;
@@ -478,7 +492,7 @@ export function FilesGrid({
                           onClose={() => setConfirm({ kind: 'close', row })}
                           onReopen={() => setConfirm({ kind: 'reopen', row })}
                           onArchive={() => setConfirm({ kind: 'archive', row })}
-                          onDelete={() => setConfirm({ kind: 'delete', row })}
+                          onDelete={() => void askDelete(row)}
                         />
                       </td>
                     </tr>
@@ -546,12 +560,16 @@ export function FilesGrid({
       />
       <ConfirmDialog
         open={!!confirm && confirm.kind === 'delete'}
-        onClose={() => setConfirm(null)}
-        onConfirm={doConfirm}
-        tone="danger"
-        title="حذف الملف"
-        body={`سيتم حذف الملف ${confirm?.row.file_number} نهائيًا. الحذف مسموح فقط للملفات التي ليس لها أي حركات مالية مسجلة — وإلا استخدم الأرشفة.`}
-        confirmLabel="حذف نهائي"
+        onClose={() => { setConfirm(null); setDeleteGuard(null); }}
+        onConfirm={deleteGuard?.canDelete === false ? () => { setConfirm(null); setDeleteGuard(null); } : doConfirm}
+        tone={deleteGuard?.canDelete === false ? 'default' : 'danger'}
+        title={deleteGuard?.canDelete === false ? 'لا يمكن حذف هذا الملف' : 'حذف الملف'}
+        body={
+          deleteGuard?.canDelete === false
+            ? `${deleteGuard.reason ?? ''} الملف يبقى متاحًا للعرض، ويمكنك أرشفته بدل الحذف.`
+            : `سيتم حذف الملف ${confirm?.row.file_number} نهائيًا. الحذف متاح للملفات التي ليس لها حركات مالية مسجلة — وإلا استخدم الأرشفة.`
+        }
+        confirmLabel={deleteGuard?.canDelete === false ? 'فهمت' : 'حذف نهائي'}
       />
     </div>
   );
