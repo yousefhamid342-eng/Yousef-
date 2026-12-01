@@ -10,8 +10,32 @@ import { PGlite } from '@electric-sql/pglite';
  */
 export type Driver = 'supabase' | 'local';
 
-const SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
+/**
+ * Credentials may be injected under several conventional names (plain, or
+ * Integration-style prefixed ones), so accept all of them. The service key is
+ * read on the server only and is never referenced from client code.
+ */
+function env(...names: string[]): string {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+const SUPABASE_URL = env(
+  'SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'SUPABASE_PROJECT_URL',
+  'SUPABASE_DB_URL_REST',
+);
+const SUPABASE_SERVICE_KEY = env(
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_SERVICE_KEY',
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_SERVICE_ROLE',
+  'SUPABASE_ADMIN_KEY',
+);
 
 export const DRIVER: Driver = SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'supabase' : 'local';
 
