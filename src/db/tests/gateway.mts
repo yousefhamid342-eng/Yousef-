@@ -141,8 +141,11 @@ check('api bootstrap returns categories', (boot.r.categories ?? []).length === 1
 // 0014 retires the wrong-currency twins of Jordan/Visa: they stay in the table
 // for their history (is_active = false) and are never offered as usable boxes.
 const boxes = (boot.r.treasuries ?? []) as { name: string; currency: string; is_active: boolean }[];
-check('api bootstrap returns the treasuries', boxes.length === 10, boxes.map((t) => t.name));
-check('eight boxes are usable', boxes.filter((t) => t.is_active).length === 8, boxes.filter((t) => t.is_active));
+check('api bootstrap returns the treasuries', boxes.length === 11, boxes.map((t) => t.name));
+// 0015 adds «عبد المقصود»: a USD-only box that lives in الخزائن, not on the dashboard.
+check('nine boxes are usable', boxes.filter((t) => t.is_active).length === 9, boxes.filter((t) => t.is_active));
+check('the Abdel Maksoud box is USD and not a top balance',
+  boxes.some((t) => t.name === 'عبد المقصود' && t.currency === 'USD' && t.is_active && t.is_default === false), boxes);
 check(
   'the retired EGP twins are inactive',
   boxes.filter((t) => (t.name === 'الأردن' || t.name === 'فيزا') && t.currency === 'EGP')

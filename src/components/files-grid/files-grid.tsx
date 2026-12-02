@@ -22,6 +22,16 @@ import { PasteImportModal } from './paste-import';
 import { NewFileModal } from './new-file-modal';
 import type { GridLayout, EditingCell } from './types';
 
+type ArchiveImpact = {
+  treasury_effects: { treasury_id: string; name: string; currency: 'USD' | 'EGP'; effect: number }[];
+  revenue_usd: number;
+  cost_usd: number;
+  profit_usd: number;
+  payables_usd: number;
+  remaining_customer_usd: number;
+  transaction_count: number;
+};
+
 type Filters = {
   search: string;
   status: string;
@@ -81,6 +91,10 @@ export function FilesGrid({
   const [dirty, setDirty] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'close' | 'archive' | 'delete' | 'reopen'; row: FileRow } | null>(null);
+  // Archiving removes a file from the books, so the dialog shows exactly which
+  // boxes move and by how much before the owner commits to it.
+  const [archiveImpact, setArchiveImpact] = useState<ArchiveImpact | null>(null);
+  const [impactBusy, setImpactBusy] = useState(false);
   // Result of the pre-flight check for a delete, so the dialog can explain a
   // refusal instead of failing after the user has already confirmed.
   const [deleteGuard, setDeleteGuard] = useState<{ canDelete: boolean; reason: string | null } | null>(null);
@@ -277,6 +291,20 @@ export function FilesGrid({
       setDeleteGuard({ canDelete: guard.can_delete, reason: guard.reason });
     } catch {
       setDeleteGuard({ canDelete: true, reason: null });
+    }
+  };
+
+  const askArchive = async (row: FileRow) => {
+    setConfirm({ kind: 'archive', row });
+    setArchiveImpact(null);
+    setImpactBusy(true);
+    try {
+      const impact = await rpc<ArchiveImpact>('archive_preview', { id: row.id });
+      setArchiveImpact(impact);
+    } catch {
+      setArchiveImpact(null);
+    } finally {
+      setImpactBusy(false);
     }
   };
 
@@ -539,7 +567,7 @@ export function FilesGrid({
                           onPrint={() => window.open(`/api/export?kind=file&format=pdf&id=${row.id}`, '_blank')}
                           onClose={() => setConfirm({ kind: 'close', row })}
                           onReopen={() => setConfirm({ kind: 'reopen', row })}
-                          onArchive={() => setConfirm({ kind: 'archive', row })}
+                          onArchive={() => askArchive(row)}
                           onDelete={() => void askDelete(row)}
                         />
                       </td>
@@ -594,7 +622,7 @@ export function FilesGrid({
       />
       <ConfirmDialog
         open={!!confirm && confirm.kind !== 'delete'}
-        onClose={() => setConfirm(null)}
+        onClose={() => { setConfirm(null); setArchiveImpact(null); }}
         onConfirm={doConfirm}
         title={confirm?.kind === 'close' ? 'إقفال الملف' : confirm?.kind === 'reopen' ? 'إعادة فتح الملف' : 'أرشفة الملف'}
         body={
@@ -602,9 +630,51 @@ export function FilesGrid({
             ? `سيتم إقفال الملف ${confirm.row.file_number}. يظل بالإمكان استعراض تقاريره وكشفه، ويمكن إعادة فتحه لاحقًا.`
             : confirm?.kind === 'reopen'
               ? `سيتم إعادة فتح الملف ${confirm?.row.file_number} للسماح بإضافة حركات جديدة.`
-              : `سيصبح الملف ${confirm?.row.file_number} مؤرشفًا للقراءة فقط ويُستثنى من التقارير الجارية.`
+              : `سيُستبعد الملف ${confirm?.row.file_number} بالكامل من كل الحسابات النشطة — الإيرادات والتكاليف والأرباح والأرصدة والتقارير — ويُحتفظ به بكامل بياناته داخل الأرشيف. يمكنك استعادته في أي وقت ويعود تأثيره كما كان دون تكرار.`
         }
         confirmLabel={confirm?.kind === 'close' ? 'إقفال' : confirm?.kind === 'reopen' ? 'إعادة فتح' : 'أرشفة'}
+        details={
+          confirm?.kind !== 'archive' ? undefined
+            : impactBusy ? (
+              <p className="pt-2 text-[11px] text-ink-400">جارٍ حساب التأثير المالي…</p>
+            ) : archiveImpact ? (
+              <div className="mt-3 space-y-2 rounded-lg border border-ink-200 p-3 text-[11px] dark:border-ink-700">
+                <p className="font-semibold text-ink-700 dark:text-ink-100">التأثير المالي للأرشفة</p>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-ink-600 dark:text-ink-200">
+                  <span>الإيرادات المستلمة</span>
+                  <span className="text-end font-mono" dir="ltr">{money(archiveImpact.revenue_usd, 'USD')}</span>
+                  <span>التكاليف الفعلية</span>
+                  <span className="text-end font-mono" dir="ltr">{money(archiveImpact.cost_usd, 'USD')}</span>
+                  <span>صافي الربح</span>
+                  <span className="text-end font-mono" dir="ltr">{money(archiveImpact.profit_usd, 'USD')}</span>
+                  {Number(archiveImpact.payables_usd) > 0 && (<>
+                    <span>مستحقات غير مسددة</span>
+                    <span className="text-end font-mono" dir="ltr">{money(archiveImpact.payables_usd, 'USD')}</span>
+                  </>)}
+                  {Number(archiveImpact.remaining_customer_usd) > 0 && (<>
+                    <span>متبقي على العميل</span>
+                    <span className="text-end font-mono" dir="ltr">{money(archiveImpact.remaining_customer_usd, 'USD')}</span>
+                  </>)}
+                </div>
+                {archiveImpact.treasury_effects.length > 0 && (<>
+                  <p className="pt-1 font-semibold text-ink-700 dark:text-ink-100">الخزائن التي ستتأثر</p>
+                  <ul className="space-y-1">
+                    {archiveImpact.treasury_effects.map((e) => (
+                      <li key={e.treasury_id} className="flex justify-between gap-2">
+                        <span className="text-ink-600 dark:text-ink-200">{e.name}</span>
+                        <span className={`font-mono ${Number(e.effect) < 0 ? 'text-rose-600' : 'text-emerald-600'}`} dir="ltr">
+                          {Number(e.effect) < 0 ? '' : '+'}{money(e.effect, e.currency)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>)}
+                <p className="pt-1 text-ink-400">
+                  {archiveImpact.transaction_count} حركة ستُستبعد من الحسابات. الملف نفسه يبقى في الأرشيف ويمكن استعادته.
+                </p>
+              </div>
+            ) : undefined
+        }
       />
       <ConfirmDialog
         open={!!confirm && confirm.kind === 'delete'}
