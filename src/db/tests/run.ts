@@ -99,101 +99,86 @@ async function main() {
     customer_name: 'أحمد المصري',
     selling_price: 12000,
     selling_currency: 'USD',
-    estimated_cost: 8000,
-    estimated_currency: 'USD',
+    scope: 'EG',
+    nationality: 'in',
+    arrival_date: '2026-11-01',
+    persons: 1,
     file_date: '2026-11-01',
   });
-  check('file created', !!f1.id, f1);
+  check('file created', !!f1.id, f1.id);
   check('file number auto-generated', /^F-\d{4,}$/.test(f1.file_number), f1.file_number);
-  check('invoice posted = selling price', Number(f1.invoice_posted_usd) === 12000, f1.invoice_posted_usd);
-  eq('expected profit = sell - est', f1.expected_profit_usd, 4000);
-  eq('actual profit = revenue - incurred', f1.actual_profit_usd, 12000);
+  eq('selling price stored', f1.selling_price_usd, 12000);
+  // The estimated-cost column still exists for old data but is no longer a
+  // model input: profit is selling − actual cost only.
+  eq('estimated cost is not used for profit', f1.expected_profit_usd, 12000);
+  eq('actual profit with no costs yet', f1.actual_profit_usd, 12000);
+  check('a brand-new file moves no cash',
+    (await one<any>(`select count(*)::int n from public.transactions where file_id = $1`, [f1.id])).n === 0);
 
   // ------------------------------------------- customer receipts (income) ---
-  const inc1 = await fn<Record<string, any>>('add_transaction', {
-    file_id: f1.id, type: 'income', amount: 5000, currency: 'USD',
-    treasury_id: usd.id, tx_date: '2026-11-05', description: 'دفعة أولى',
-    idempotency_key: 'test-inc-1',
+  const inc1 = await fn<Record<string, any>>('record_receipt', {
+    file_id: f1.id, country_code: 'EG', amount: 5000, currency: 'USD', method: 'cash',
+    tx_date: '2026-11-05', description: 'دفعة أولى', idempotency_key: 'test-inc-1',
   });
-  check('income posted', !!inc1.id);
-  const dup = await fn<Record<string, any>>('add_transaction', {
-    file_id: f1.id, type: 'income', amount: 5000, currency: 'USD',
-    treasury_id: usd.id, tx_date: '2026-11-05', description: 'دفعة أولى',
-    idempotency_key: 'test-inc-1',
+  check('income posted', !!inc1.id, inc1.id);
+  await fn('record_receipt', {
+    file_id: f1.id, country_code: 'EG', amount: 5000, currency: 'USD', method: 'cash',
+    tx_date: '2026-11-05', description: 'دفعة أولى', idempotency_key: 'test-inc-1',
   });
-  check('duplicate submit is idempotent', dup.duplicate === true && dup.id === inc1.id, dup);
+  eq('duplicate submit did not double the cash', await bal('خزينة الدولار'), 8000);
 
-  await fn('add_transaction', {
-    file_id: f1.id, type: 'income', amount: 90000, currency: 'EGP', exchange_rate: 48,
-    treasury_id: egp.id, tx_date: '2026-11-06', description: 'دفعة بالجنيه',
+  await fn('record_receipt', {
+    file_id: f1.id, country_code: 'EG', amount: 90000, currency: 'EGP', exchange_rate: 48,
+    method: 'cash', tx_date: '2026-11-06', description: 'دفعة بالجنيه',
   });
   eq('USD treasury after receipt', await bal('خزينة الدولار'), 8000);
   eq('EGP treasury after receipt', await bal('خزينة الجنيه'), 190000);
 
-  // -------------------------------------------------- paid cash expenses ---
-  await fn('add_transaction', {
-    file_id: f1.id, type: 'expense', amount: 3000, currency: 'USD', category: 'materials',
-    treasury_id: usd.id, tx_date: '2026-11-07', description: 'مواد بناء',
+  // ------------------------------------------------------- actual costs ---
+  const cost1 = await fn<Record<string, any>>('add_file_cost', {
+    file_id: f1.id, cost_type: 'materials', country_code: 'EG', supplier: 'مورد',
+    amount: 3000, currency: 'USD', cost_date: '2026-11-07', due_date: '2026-11-30',
+    description: 'مواد بناء',
   });
-  await fn('add_transaction', {
-    file_id: f1.id, type: 'expense', amount: 48000, currency: 'EGP', exchange_rate: 48,
-    category: 'labor', treasury_id: egp.id, tx_date: '2026-11-08', description: 'عمالة',
-  });
-
-  // ------------------------------------------------------- unpaid cost ---
-  const unpaid = await fn<Record<string, any>>('add_transaction', {
-    file_id: f1.id, type: 'cost', amount: 2000, currency: 'USD', category: 'subcontractor',
-    treasury_id: usd.id, tx_date: '2026-11-09', is_paid: false,
-    description: 'مقاول لم يُسدد بعد',
-  });
+  check('actual cost recorded', !!cost1.id, cost1.id);
+  eq('unpaid cost leaves the treasury alone', await bal('خزينة الدولار'), 8000);
   let f = await one<any>(`select * from public.v_file_financials where id = $1`, [f1.id]);
-  eq('USD cash spent only', f.spent_usd, 3000);
-  eq('EGP cash spent only', f.spent_egp, 48000);
-  eq('spent total USD equivalent', f.spent_total_usd, 4000);
-  eq('incurred cost includes unpaid', f.actual_cost_usd, 6000);
-  eq('remaining unpaid costs', f.remaining_unpaid_costs_usd, 2000);
-  eq('cost surplus (est 8000 - actual 6000)', f.cost_surplus_usd, 2000);
-  eq('cost deficit is zero', f.cost_deficit_usd, 0);
-  eq('actual profit (12000 - 6000)', f.actual_profit_usd, 6000);
-  eq('customer balance (12000 - 5000 - 1875)', f.remaining_customer_balance_usd, 5125);
-  eq('net file cash flow', f.net_cash_flow_usd, 6875 - 4000);
-  eq('USD treasury unaffected by accrued cost', await bal('خزينة الدولار'), 5000);
+  eq('incurred cost includes the unpaid one', f.actual_cost_usd, 3000);
+  eq('remaining unpaid costs', f.remaining_unpaid_costs_usd, 3000);
+  eq('actual profit = selling - actual cost', f.actual_profit_usd, 9000);
 
-  // ------------------------------------------- supplier payment (FIFO) ---
-  await fn('add_transaction', {
-    file_id: f1.id, type: 'payment', amount: 2000, currency: 'USD', category: 'subcontractor',
-    treasury_id: usd.id, tx_date: '2026-11-12', description: 'سداد المقاول',
+  const cost2 = await fn<Record<string, any>>('add_file_cost', {
+    file_id: f1.id, cost_type: 'labor', country_code: 'EG', supplier: 'عمالة',
+    amount: 48000, currency: 'EGP', exchange_rate: 48, cost_date: '2026-11-08',
+    description: 'عمالة',
+  });
+  check('EGP cost recorded', !!cost2.id, cost2.id);
+  f = await one<any>(`select * from public.v_file_financials where id = $1`, [f1.id]);
+  eq('cost split by country (Egypt)', f.cost_eg_usd, 4000);
+  eq('total actual cost in USD', f.actual_cost_usd, 4000);
+
+  // ------------------------------------------- supplier payment (cash out) ---
+  await fn('pay_file_cost', {
+    cost_id: cost1.id, amount: 3000, tx_date: '2026-11-12', description: 'سداد المورد',
   });
   f = await one<any>(`select * from public.v_file_financials where id = $1`, [f1.id]);
-  eq('unpaid costs cleared after payment', f.remaining_unpaid_costs_usd, 0);
-  eq('supplier payment reduces treasury', await bal('خزينة الدولار'), 3000);
-  eq('incurred cost unchanged by payment', f.actual_cost_usd, 6000);
-  check('allocation row created', (await q(`select 1 from public.cost_allocations`)).length === 1);
+  eq('only the other unpaid cost remains', f.remaining_unpaid_costs_usd, 1000);
+  eq('supplier payment reduces treasury', await bal('خزينة الدولار'), 5000);
+  eq('incurred cost unchanged by payment', f.actual_cost_usd, 4000);
+  // Paying the same cost twice must not create a second expense.
+  const twice = await fn<any>('pay_file_cost', { cost_id: cost1.id, amount: 100 }).catch((e) => e.message);
+  check('overpaying a cost is refused', typeof twice === 'string' && /مسدد|PAID|overpay/i.test(String(twice)), twice);
 
-  // ------------------------------------------------------ cost overrun ---
-  await fn('add_transaction', {
-    file_id: f1.id, type: 'expense', amount: 4000, currency: 'USD', category: 'materials',
-    treasury_id: usd.id, tx_date: '2026-11-13', description: 'تجاوز الميزانية',
-  });
-  f = await one<any>(`select * from public.v_file_financials where id = $1`, [f1.id]);
-  eq('cost deficit after overrun', f.cost_deficit_usd, 2000);
-  eq('cost surplus is zero', f.cost_surplus_usd, 0);
-  eq('still profitable despite overrun', f.actual_profit_usd, 2000);
-  check('is_over_budget flag', f.is_over_budget === true);
-  check('is_profitable flag still true', f.is_profitable === true);
+  // ------------------------------------------------ costs are the only cost ---
+  eq('profit follows the cost lines, not an estimate', f.actual_profit_usd, 12000 - 4000);
 
   // ------------------------------------ selling price edit → AR adjustment ---
-  await fn('update_file', [f1.id, { selling_price: 14000 }]).catch(async () => {
-    // function has 3 args; call explicitly
-  });
   const upd = await q<{ r: any }>(`select public.update_file($1::uuid, $2::jsonb, null) as r`,
     [f1.id, JSON.stringify({ selling_price: 15000 })]);
   const updated = upd[0].r;
-  eq('invoice adjusted to new price', Number(updated.invoice_posted_usd), 15000);
-  eq('revenue follows invoice', Number(updated.revenue_usd), 15000);
-  eq('profit recalculated', Number(updated.actual_profit_usd), 5000);
-  const entries = await q<{ n: number }>(`select count(*)::int n from public.journal_entries where file_id = $1`, [f1.id]);
-  check('invoice adjustment posted a linked journal entry', (entries[0].n as number) >= 2);
+  eq('selling price edited', updated.selling_price_usd, 15000);
+  eq('revenue follows the sale price', Number(updated.revenue_usd), 15000);
+  eq('profit recalculated', Number(updated.actual_profit_usd), 11000);
 
   // ---------------------------------------------- journal always balanced ---
   const jb = await one<{ d: string; c: string }>(
@@ -222,8 +207,8 @@ async function main() {
     tx_date: '2026-11-15', description: 'تحويل',
   });
   check('fx pair created', !!fx.usd_tx && !!fx.egp_tx, fx);
-  eq('USD reduced by 1000', await bal('خزينة الدولار'), 3000);
-  eq('EGP increased by 50000', await bal('خزينة الجنيه'), 192000);
+  eq('USD reduced by 1000', await bal('خزينة الدولار'), 9000);
+  eq('EGP increased by 50000', await bal('خزينة الجنيه'), 240000);
   check('exchange is not income', (await one<any>(
     `select count(*)::int n from public.transactions where type='income' and fx_group = $1`, [fx.fx_group],
   )).n === 0);
@@ -241,7 +226,7 @@ async function main() {
   const person = await one<any>(`select * from public.v_person_balances where person_key = 'محمود'`);
   eq('person withdrawn EGP', person.withdrawn_egp, 500);
   const profitAfterWithdrawal = await one<any>(`select actual_profit_usd from public.v_file_financials where id=$1`, [f1.id]);
-  eq('withdrawal does not affect file profit', profitAfterWithdrawal.actual_profit_usd, 5000);
+  eq('withdrawal does not affect file profit', profitAfterWithdrawal.actual_profit_usd, 11000);
   await fn('add_withdrawal_return', {
     person_name: 'محمود', amount: 200, currency: 'EGP', treasury_id: egp.id,
     tx_date: '2026-11-17', description: 'إرجاع جزء',
