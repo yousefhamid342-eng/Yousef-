@@ -163,6 +163,131 @@ const fd = (await q(`select public.file_detail($1::uuid) r`, [reg.id]))[0].r;
 ok('file_detail returns the cost lines', Array.isArray(fd.costs) && fd.costs.length >= 1, fd.costs);
 ok('file_detail cost line has paid_amount', has(fd.costs[0], 'paid_amount'), Object.keys(fd.costs[0]));
 
+// ---- 0015: «عبد المقصود» is a USD-only box that never reaches the dashboard
+const abBox = (await q(`select id, currency, kind, is_default, account_code
+                          from public.treasuries where name='عبد المقصود'`))[0];
+ok('عبد المقصود exists', !!abBox, abBox);
+ok('عبد المقصود is USD-only', abBox?.currency === 'USD', abBox);
+ok('عبد المقصود has its own ledger account', abBox?.account_code === '1125', abBox);
+ok('عبد المقصود is not a default box', abBox?.is_default === false, abBox);
+
+let egpOnAbRefused = false;
+try {
+  await q(`select public.add_transaction($1::jsonb)`, [JSON.stringify({
+    type: 'adjustment', subtype: 'in', amount: 1000, currency: 'EGP',
+    treasury_id: abBox.id, tx_date: '2026-11-01' })]);
+} catch { egpOnAbRefused = true; }
+ok('an EGP movement on عبد المقصود is refused', egpOnAbRefused);
+
+await q(`select public.add_transaction($1::jsonb)`, [JSON.stringify({
+  type: 'adjustment', subtype: 'in', amount: 5000, currency: 'USD',
+  treasury_id: box, tx_date: '2026-11-01' })]);
+await q(`select public.transfer_funds($1::jsonb)`, [JSON.stringify({
+  from_treasury: box, to_treasury: abBox.id, amount: 1000, tx_date: '2026-11-02' })]);
+const abBal = async () => Number((await q(
+  `select current_balance from public.v_treasury_balances where id=$1`, [abBox.id]))[0].current_balance);
+ok('a USD transfer funds عبد المقصود', (await abBal()) === 1000, await abBal());
+
+const dashBeforeTransfer = (await q(`select public.dashboard_report('{}'::jsonb) r`))[0].r;
+await q(`select public.transfer_funds($1::jsonb)`, [JSON.stringify({
+  from_treasury: box, to_treasury: abBox.id, amount: 500, tx_date: '2026-11-02' })]);
+const dashAb = (await q(`select public.dashboard_report('{}'::jsonb) r`))[0].r;
+ok('عبد المقصود is absent from the dashboard balances',
+  !(dashAb.treasuries as any[]).some((t: any) => t.name === 'عبد المقصود'),
+  (dashAb.treasuries as any[]).map((t: any) => t.name));
+ok('an internal transfer changes neither revenue nor cost',
+  Number(dashAb.totals.total_collections_usd) === Number(dashBeforeTransfer.totals.total_collections_usd) &&
+  Number(dashAb.totals.total_actual_cost_usd) === Number(dashBeforeTransfer.totals.total_actual_cost_usd) &&
+  Number(dashAb.totals.net_profit_usd) === Number(dashBeforeTransfer.totals.net_profit_usd),
+  { before: dashBeforeTransfer.totals, after: dashAb.totals });
+
+// ---- 0015: archiving removes a file from every active number
+const arch = (await q(`select public.create_file($1::jsonb) r`, [JSON.stringify({
+  file_name: 'ARCHIVE-ME', customer_name: 'A', file_type: 'regular', scope: 'EG',
+  nationality: 'in', arrival_date: '2026-11-01', file_date: '2026-11-01',
+  persons: 1, selling_price: 6000, selling_currency: 'USD' })]))[0].r;
+const keep = (await q(`select public.create_file($1::jsonb) r`, [JSON.stringify({
+  file_name: 'KEEP-ME', customer_name: 'K', file_type: 'regular', scope: 'EG',
+  nationality: 'in', arrival_date: '2026-11-01', file_date: '2026-11-01',
+  persons: 1, selling_price: 4000, selling_currency: 'USD' })]))[0].r;
+
+await q(`select public.record_receipt($1::jsonb)`, [JSON.stringify({
+  file_id: arch.id, amount: 2500, currency: 'USD', country_code: 'EG', method: 'cash', tx_date: '2026-11-03' })]);
+await q(`select public.record_receipt($1::jsonb)`, [JSON.stringify({
+  file_id: keep.id, amount: 1500, currency: 'USD', country_code: 'EG', method: 'cash', tx_date: '2026-11-03' })]);
+const archCost = (await q(`select public.add_file_cost($1::jsonb) r`, [JSON.stringify({
+  file_id: arch.id, cost_type: 'visa', country_code: 'EG', supplier: 'S',
+  amount: 800, currency: 'USD', cost_date: '2026-11-03' })]))[0].r;
+await q(`select public.pay_file_cost($1::jsonb)`, [JSON.stringify({
+  cost_id: archCost.id, amount: 800, method: 'cash', tx_date: '2026-11-04' })]);
+
+const beforeArch = Number((await q(
+  `select current_balance from public.v_treasury_balances where id=$1`, [box]))[0].current_balance);
+const dBefore = (await q(`select public.dashboard_report('{}'::jsonb) r`))[0].r;
+
+const preview = (await q(`select public.archive_preview($1::uuid) r`, [arch.id]))[0].r;
+ok('the archive preview names the boxes it will move',
+  Array.isArray(preview.treasury_effects) && preview.treasury_effects.length >= 1, preview.treasury_effects);
+
+await q(`select public.archive_file($1::uuid)`, [arch.id]);
+const afterArch = Number((await q(
+  `select current_balance from public.v_treasury_balances where id=$1`, [box]))[0].current_balance);
+ok('archiving removes the receipt and the cost from the box', beforeArch - afterArch === 1700, { beforeArch, afterArch });
+
+const dAfter = (await q(`select public.dashboard_report('{}'::jsonb) r`))[0].r;
+ok('archiving removes the file revenue from the dashboard',
+  Number(dBefore.totals.total_collections_usd) - Number(dAfter.totals.total_collections_usd) === 2500,
+  { before: dBefore.totals.total_collections_usd, after: dAfter.totals.total_collections_usd });
+ok('archiving removes the file cost from the dashboard',
+  Number(dBefore.totals.total_actual_cost_usd) - Number(dAfter.totals.total_actual_cost_usd) === 800,
+  { before: dBefore.totals.total_actual_cost_usd, after: dAfter.totals.total_actual_cost_usd });
+
+const archView = (await q(
+  `select received_total_usd, actual_cost_usd, actual_profit_usd from public.v_file_financials where id=$1`, [arch.id]))[0];
+ok('an archived file reports zero revenue, cost and profit',
+  Number(archView.received_total_usd) === 0 && Number(archView.actual_cost_usd) === 0 &&
+  Number(archView.actual_profit_usd) === 0, archView);
+ok('an archived file has no rows in the cash book',
+  (await q(`select count(*)::int n from public.v_treasury_ledger where file_id=$1`, [arch.id]))[0].n === 0);
+ok('an archived file has no rows in the general ledger',
+  (await q(`select count(*)::int n from public.v_general_ledger where file_id=$1`, [arch.id]))[0].n === 0);
+ok('an archived file is absent from أحدث الحركات',
+  !( (await q(`select public.recent_activity(200) r`))[0].r as any[] )
+    .some((r: any) => r.file_number === preview.file_number));
+ok('the live file is untouched by the archive',
+  Number((await q(`select received_total_usd from public.v_file_financials where id=$1`, [keep.id]))[0].received_total_usd) === 1500);
+
+// idempotency: a status flip cannot double-count
+await q(`select public.archive_file($1::uuid)`, [arch.id]);
+await q(`select public.archive_file($1::uuid)`, [arch.id]);
+ok('archiving three times still subtracts once',
+  Number((await q(`select current_balance from public.v_treasury_balances where id=$1`, [box]))[0].current_balance) === afterArch);
+
+await q(`select public.restore_file($1::uuid)`, [arch.id]);
+ok('restoring brings the exact money back',
+  Number((await q(`select current_balance from public.v_treasury_balances where id=$1`, [box]))[0].current_balance) === beforeArch);
+await q(`select public.restore_file($1::uuid)`, [arch.id]);
+ok('restoring twice does not add twice',
+  Number((await q(`select current_balance from public.v_treasury_balances where id=$1`, [box]))[0].current_balance) === beforeArch);
+for (let i = 0; i < 2; i += 1) {
+  await q(`select public.archive_file($1::uuid)`, [arch.id]);
+  await q(`select public.restore_file($1::uuid)`, [arch.id]);
+}
+ok('two archive/restore cycles leave the balance exactly where it started',
+  Number((await q(`select current_balance from public.v_treasury_balances where id=$1`, [box]))[0].current_balance) === beforeArch);
+
+await q(`select public.archive_file($1::uuid)`, [arch.id]);
+let archivedLocked = false;
+try {
+  await q(`select public.record_receipt($1::jsonb)`, [JSON.stringify({
+    file_id: arch.id, amount: 100, currency: 'USD', country_code: 'EG', method: 'cash', tx_date: '2026-11-05' })]);
+} catch { archivedLocked = true; }
+ok('an archived file refuses new money', archivedLocked);
+
+const restored = (await q(`select status, status_before_archive from public.files where id=$1`, [arch.id]))[0];
+ok('the pre-archive status is remembered for the restore',
+  restored.status === 'archived' && restored.status_before_archive === 'open', restored);
+
 // ---- file months feed the month switcher
 const fm=(await q(`select public.file_months() r`))[0].r as any[];
 ok('file_months lists 11/2026', fm.some(m=>m.month_start==='2026-11-01'), fm);
