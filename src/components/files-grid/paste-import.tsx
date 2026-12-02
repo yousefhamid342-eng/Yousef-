@@ -36,7 +36,7 @@ export function parseClipboard(text: string): { rows: ParsedRow[]; header: strin
     return { rows, header: headerCells, mapped };
   }
   // No header: assume the documented quick-entry order.
-  const order = ['file_name', 'customer_name', 'selling_price', 'estimated_cost', 'selling_currency', 'file_date'];
+  const order = ['file_name', 'customer_name', 'nationality', 'scope', 'arrival_date', 'persons', 'selling_price', 'selling_currency'];
   mapped.push(...order);
   const rows = grid.map((cells, idx) => {
     const data: Record<string, string> = {};
@@ -50,11 +50,12 @@ export function parseClipboard(text: string): { rows: ParsedRow[]; header: strin
 
 function normalize(data: Record<string, string>): Record<string, string> {
   const out = { ...data };
-  for (const k of ['selling_price', 'estimated_cost', 'initial_payment_amount']) {
+  for (const k of ['selling_price', 'persons', 'visa_unit_price', 'visa_unit_cost']) {
     if (out[k] !== undefined) out[k] = String(parseAmount(out[k]));
   }
+  if (out.arrival_date) out.arrival_date = parseDate(out.arrival_date);
   if (out.file_date) out.file_date = parseDate(out.file_date);
-  else out.file_date = parseDate('');
+  else out.file_date = out.arrival_date ? parseDate(out.arrival_date) : parseDate('');
   for (const k of ['selling_currency', 'estimated_currency']) {
     if (out[k]) {
       const v = out[k].toUpperCase();
@@ -67,11 +68,12 @@ function normalize(data: Record<string, string>): Record<string, string> {
 function validate(data: Record<string, string>): string[] {
   const errors: string[] = [];
   if (!data.file_name?.trim() && !data.file_number?.trim()) errors.push('اسم الملف مطلوب');
-  for (const k of ['selling_price', 'estimated_cost']) {
+  for (const k of ['selling_price', 'persons']) {
     if (data[k] !== undefined && data[k] !== '') {
       const n = Number(data[k]);
-      if (Number.isNaN(n)) errors.push(`${k === 'selling_price' ? 'سعر البيع' : 'التكلفة'} ليس رقمًا`);
-      else if (n < 0) errors.push(`${k === 'selling_price' ? 'سعر البيع' : 'التكلفة'} سالب`);
+      const label = k === 'selling_price' ? 'سعر البيع' : 'عدد الأفراد';
+      if (Number.isNaN(n)) errors.push(`${label} ليس رقمًا`);
+      else if (n < 0) errors.push(`${label} سالب`);
     }
   }
   if (data.file_date && !/^\d{4}-\d{2}-\d{2}$/.test(data.file_date)) errors.push('التاريخ غير صحيح');
@@ -172,7 +174,7 @@ export function PasteImportModal({
             <div className="rounded-lg border border-dashed border-ink-300 bg-ink-50 p-3 text-[12px] leading-5 text-ink-600 dark:border-ink-600 dark:bg-ink-900 dark:text-ink-200">
               <div className="mb-1 font-semibold text-ink-800 dark:text-white">طريقة الاستخدام</div>
               في إكسل: حدّد الصفوف ثم <b>Ctrl+C</b> ثم الصق هنا (Ctrl+V). يمكن أن يحتوي الصف الأول على عناوين
-              بالعربية أو الإنجليزية: <code className="rounded bg-white px-1 dark:bg-ink-800">اسم الملف، اسم العميل، سعر البيع، التكلفة التقديرية، العملة، التاريخ</code>.
+              بالعربية أو الإنجليزية: <code className="rounded bg-white px-1 dark:bg-ink-800">اسم الملف، اسم العميل، الجنسية، الدولة، تاريخ الوصول، عدد الأفراد، سعر البيع، العملة</code>.
               <div className="mt-1 text-ink-500">بدون عناوين، سيُفهم الترتيب السابق تلقائيًا.</div>
             </div>
             <textarea
@@ -231,7 +233,7 @@ export function PasteImportModal({
                       <td className="px-2 py-1">{r.data.file_name || r.data.file_number || '—'}</td>
                       <td className="px-2 py-1">{r.data.customer_name || '—'}</td>
                       <td className="num px-2 py-1">{parseAmount(r.data.selling_price)}</td>
-                      <td className="num px-2 py-1">{parseAmount(r.data.estimated_cost)}</td>
+                      <td className="num px-2 py-1">{parseAmount(r.data.selling_price)}</td>
                       <td className="px-2 py-1">{r.data.selling_currency || 'USD'}</td>
                       <td className="ltr-force px-2 py-1">{r.data.file_date}</td>
                       <td className="px-2 py-1">

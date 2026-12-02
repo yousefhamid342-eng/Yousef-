@@ -210,14 +210,14 @@ function printViewHtml(detail: { file: Record<string, unknown>; transactions: Re
       <div class="muted">${stamp}</div></header>
     <section class="grid">
       ${cell('سعر البيع USD', money(f.selling_price_usd))}
-      ${cell('التكلفة التقديرية USD', money(f.estimated_cost_usd))}
       ${cell('التكلفة الفعلية USD', money(f.actual_cost_usd))}
+      ${cell('تكلفة مصر USD', money(f.cost_eg_usd))}
+      ${cell('تكلفة الأردن USD', money(f.cost_jo_usd))}
       ${cell('المحصّل من العميل USD', money(f.payments_usd))}
       ${cell('رصيد العميل المتبقي', money(f.remaining_customer_balance_usd))}
       ${cell('تكاليف غير مسددة', money(f.remaining_unpaid_costs_usd))}
       ${cell('الربح الفعلي', money(f.actual_profit_usd))}
-      ${cell('عجز/وفر التكلفة', money(f.cost_deficit_usd) + ' / ' + money(f.cost_surplus_usd))}
-      ${cell('صافي التدفق النقدي', money(f.net_cash_flow_usd))}
+      ${cell('العجز النقدي', money(f.cash_gap_usd))}
     </section>
     <table><thead><tr><th>#</th><th>التاريخ</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>حركة نقدية</th><th>رصيد تراكمي USD</th></tr></thead>
     <tbody>${rows}</tbody></table>

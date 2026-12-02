@@ -7,28 +7,27 @@ import { downloadExport } from '@/lib/client/api';
 import { money, moneyCompact, num, formatDate, monthStart, today } from '@/lib/shared/format';
 import { txTypeLabel } from '@/lib/shared/labels';
 import type { DashboardData, FilesReport } from '@/lib/shared/types';
-import { Badge, Button, Icon, ProgressBar, Select, SkeletonRows } from '@/components/ui';
+import { Badge, Button, Icon, SkeletonRows } from '@/components/ui';
 import { useApp } from '@/components/app-shell';
 import { DueReminders } from '@/components/due-reminders';
 import { BoxesGrid } from '@/components/boxes-panel';
+import { MonthNav, monthLabel } from '@/components/month-nav';
 
 export function DashboardView() {
   const { boot, localCurrency } = useApp();
-  const [range, setRange] = useState<'all' | 'month' | 'quarter' | 'year'>('month');
+  // null = all months. The dashboard is a month view: picking a month recomputes
+  // every KPI from that month's files and the same month's cash movements.
+  const [month, setMonth] = useState<string | null>(monthStart());
+  const monthTouch = month ?? 'all';
 
-  const filters = useMemo(() => {
-    if (range === 'month') return { date_from: monthStart(), date_to: today() };
-    if (range === 'quarter') {
-      const d = new Date();
-      const qs = new Date(d.getFullYear(), Math.floor(d.getMonth() / 3) * 3, 1);
-      return { date_from: qs.toISOString().slice(0, 10), date_to: today() };
-    }
-    if (range === 'year') return { date_from: `${new Date().getFullYear()}-01-01`, date_to: today() };
-    return {};
-  }, [range]);
+  const filters = useMemo(
+    () => (month ? { month } : {}),
+    [month],
+  );
 
-  const { data, loading } = useRpc<DashboardData>('dashboard', filters, [range]);
-  const files = useRpc<FilesReport>('files_report', { ...filters }, [range]);
+  const { data, loading } = useRpc<DashboardData>('dashboard', filters, [monthTouch]);
+  const files = useRpc<FilesReport>('files_report', { ...filters }, [monthTouch]);
+  const fileMonths = useRpc<{ month_start: string; label: string }[]>('file_months', {}, []);
   const activity = useRpc<any[]>('recent_activity', { limit: 12 }, []);
   const payables = useRpc<any[]>('open_payables', { limit: 8 }, []);
 
@@ -43,17 +42,11 @@ export function DashboardView() {
         <div>
           <h1 className="text-lg font-bold text-ink-900 dark:text-white">لوحة التحكم</h1>
           <p className="text-[11px] text-ink-500 dark:text-ink-300">
-            نظرة شاملة على الملفات والتحصيل والخزينة — {filters.date_from ? `من ${formatDate(filters.date_from)}` : 'كل الفترات'}
-            {filters.date_to ? ` إلى ${formatDate(filters.date_to)}` : ''}
+            {month ? `كل أرقام ${monthLabel(month)} — الملفات بشهر وصولها والحركات بتاريخها` : 'كل الفترات — كل الملفات وكل الحركات'}
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
-          <Select value={range} onChange={(e) => setRange(e.target.value as typeof range)} className="input-sm w-32">
-            <option value="month">هذا الشهر</option>
-            <option value="quarter">هذا الربع</option>
-            <option value="year">هذه السنة</option>
-            <option value="all">الكل</option>
-          </Select>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <MonthNav value={month} onChange={setMonth} months={fileMonths.data ?? []} />
           <Link href="/files?new=1" className="btn btn-primary btn-sm"><Icon.plus /> ملف جديد</Link>
           <Link href="/reports" className="btn btn-sm"><Icon.chart /> التقارير</Link>
         </div>
@@ -64,7 +57,7 @@ export function DashboardView() {
         <Kpi label="إجمالي المبيعات (USD)" value={money(moneyCompact(t.total_sales_usd))} sub={`${money(moneyCompact(t.total_sales_egp))} ${localCurrency}`} icon={<Icon.cash />} />
         <Kpi label="الربح الفعلي" value={moneyCompact(t.net_profit_usd, 'USD')}
           tone={profitPositive ? 'profit' : 'loss'}
-          sub={`متوقع: ${moneyCompact(t.total_expected_profit_usd)}`} icon={<Icon.chart />} />
+          sub={`${num(t.files_count ?? 0, { decimals: 0 })} ملف · البيع ${moneyCompact(t.total_sales_usd)}`} icon={<Icon.chart />} />
         <Kpi label="مستحق على العملاء" value={moneyCompact(t.outstanding_customer_usd, 'USD')} tone="due"
           sub={`${num(t.profitable_files ?? 0, { decimals: 0 })} رابح / ${num(t.loss_files ?? 0, { decimals: 0 })} خاسر`} icon={<Icon.people />} />
         <Kpi label="تكاليف غير مسددة" value={moneyCompact(t.outstanding_supplier_usd, 'USD')} tone="due"
@@ -84,17 +77,17 @@ export function DashboardView() {
           <SectionTitle title="ملخص الأرباح والتكاليف" icon={<Icon.chart className="size-4" />} />
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <Analyze label="البيع" value={Number(t.total_sales_usd ?? 0)} max={Number(t.total_sales_usd ?? 1)} color="var(--color-brand-500)" />
-            <Analyze label="التكلفة التقديرية" value={Number(t.total_estimated_cost_usd ?? 0)} max={Number(t.total_sales_usd ?? 1)} color="var(--color-ink-300)" />
+            <Analyze label="تكلفة مصر" value={Number(t.cost_eg_usd ?? 0)} max={Number(t.total_sales_usd ?? 1)} color="var(--color-loss)" />
+            <Analyze label="تكلفة الأردن" value={Number(t.cost_jo_usd ?? 0)} max={Number(t.total_sales_usd ?? 1)} color="var(--color-due)" />
             <Analyze label="التكلفة الفعلية" value={Number(t.total_actual_cost_usd ?? 0)} max={Number(t.total_sales_usd ?? 1)} color="var(--color-loss)" />
-            <Analyze label="وفر التكلفة" value={Number(t.total_cost_savings_usd ?? 0)} max={Number(t.total_estimated_cost_usd ?? 1)} color="var(--color-profit)" />
-            <Analyze label="عجز التكلفة" value={Number(t.total_cost_deficit_usd ?? 0)} max={Number(t.total_estimated_cost_usd ?? 1)} color="var(--color-due)" />
+            <Analyze label="تكاليف غير مسددة" value={Number(t.outstanding_supplier_usd ?? 0)} max={Number(t.total_actual_cost_usd ?? 1)} color="var(--color-due)" />
             <Analyze label="صافي الربح" value={Number(t.net_profit_usd ?? 0)} max={Number(t.total_sales_usd ?? 1)} color={profitPositive ? 'var(--color-profit)' : 'var(--color-loss)'} signed />
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
             <Mini label="محصّل USD" value={money(t.total_collections_usd)} />
             <Mini label="محصّل EGP" value={money(t.total_collections_egp, 'EGP')} />
             <Mini label="مصروف نقدًا USD" value={money(t.total_spent_usd)} />
-            <Mini label="مصروف نقدًا EGP" value={money(t.total_spent_egp, 'EGP')} />
+            <Mini label="ملفات: مصر/الأردن/مشترك" value={`${num(t.eg_files ?? 0, { decimals: 0 })} / ${num(t.jo_files ?? 0, { decimals: 0 })} / ${num(t.both_files ?? 0, { decimals: 0 })}`} />
           </div>
         </section>
 

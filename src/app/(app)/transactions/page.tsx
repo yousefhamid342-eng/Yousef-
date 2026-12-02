@@ -2,16 +2,17 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { rpc } from '@/lib/client/api';
 import { pushToast, useRpc } from '@/lib/client/hooks';
 import { useApp } from '@/components/app-shell';
-import { Badge, Button, ConfirmDialog, Icon, Input, Select, SkeletonRows, Modal } from '@/components/ui';
-import { TransactionForm } from '@/components/transaction-form';
-import { money, num, formatDate, monthStart, today, parseAmount } from '@/lib/shared/format';
-import { txTypeLabel } from '@/lib/shared/labels';
+import { Badge, Button, ConfirmDialog, Field, Icon, Input, Select, SkeletonRows, Modal } from '@/components/ui';
+import { money, formatDate, monthStart, today } from '@/lib/shared/format';
+import { methodLabel, scopeLabel, txTypeLabel } from '@/lib/shared/labels';
 import type { Treasury } from '@/lib/shared/types';
 
 export default function TransactionsPage() {
+  const router = useRouter();
   const { boot } = useApp();
   const [tab, setTab] = useState<'all' | 'payables'>('all');
   const [addOpen, setAddOpen] = useState(false);
@@ -113,7 +114,9 @@ export default function TransactionsPage() {
                 <option value="payment">سداد مورد</option>
                 <option value="withdrawal">سحب</option>
                 <option value="return">إرجاع</option>
-                <option value="exchange">تحويل</option>
+                <option value="transfer_in">تحويل داخل</option>
+                <option value="transfer_out">تحويل خارج</option>
+                <option value="exchange">تحويل عملة</option>
               </Select>
               <Select value={treasuryId} onChange={(e) => setTreasuryId(e.target.value)} className="input-sm w-36">
                 <option value="">كل الخزائن</option>
@@ -128,24 +131,24 @@ export default function TransactionsPage() {
               <table className="grid-table w-full text-[12px]">
                 <thead>
                   <tr>
-                    <th>#</th><th>التاريخ</th><th>النوع</th><th>الملف</th><th>البيان</th><th>المبلغ</th>
-                    <th>السعر</th><th>USD</th><th>EGP</th><th>تأثير نقدي</th><th>الخزينة</th><th />
+                    <th>#</th><th>التاريخ</th><th>النوع</th><th>الدولة</th><th>الطريقة</th><th>الملف</th><th>البيان</th>
+                    <th>المبلغ</th><th>USD</th><th>تأثير نقدي</th><th>الخزينة</th><th />
                   </tr>
                 </thead>
                 <tbody>
                   {ledger.loading ? <SkeletonRows rows={10} cols={12} /> : rows.length === 0 ? (
                     <tr><td colSpan={12} className="py-8 text-center text-ink-400">لا توجد حركات في هذه الفترة.</td></tr>
-                  ) : rows.map((r) => (
+                  ) : rows.map((r: any) => (
                     <tr key={r.id}>
                       <td className="num text-ink-400">{r.tx_no}</td>
                       <td className="ltr-force">{formatDate(r.tx_date)}</td>
                       <td>{txTypeLabel(r.type)}</td>
+                      <td className="text-ink-500">{r.country_code ? scopeLabel(r.country_code) : '—'}</td>
+                      <td className="text-ink-500">{r.method ? methodLabel(r.method) : '—'}</td>
                       <td className="ltr-force">{r.file_number ?? '—'}</td>
                       <td className="max-w-64 truncate" title={r.description}>{r.description || '—'}</td>
                       <td className="num">{money(r.amount)} {r.currency}</td>
-                      <td className="num text-ink-500">{num(r.exchange_rate, { decimals: 2 })}</td>
                       <td className="num">{money(r.amount_usd)}</td>
-                      <td className="num">{money(r.amount_egp)}</td>
                       <td className={`num font-medium ${Number(r.cash_change) > 0 ? 'text-[var(--color-profit)]' : Number(r.cash_change) < 0 ? 'text-[var(--color-loss)]' : 'text-ink-400'}`}>
                         {money(r.cash_change)}
                       </td>
@@ -167,7 +170,7 @@ export default function TransactionsPage() {
       {tab === 'payables' && (
         <div className="card overflow-hidden">
           <div className="flex items-center justify-between border-b border-ink-200 p-2 text-[12px] dark:border-ink-700">
-            <span className="text-ink-500">إجمالي التكاليف غير المسددة</span>
+            <span className="text-ink-500">إجمالي التكاليف غير المسددة (بنود التكلفة الفعلية)</span>
             <span className="num font-bold text-[var(--color-due)]">{money(totalPayables, 'USD')}</span>
           </div>
           <div className="overflow-auto scroll-thin">
@@ -203,35 +206,45 @@ export default function TransactionsPage() {
         </div>
       )}
 
-      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="تسجيل حركات" size="xl"
-        subtitle="يمكنك إضافة عدة صفوف معًا. كل صف يُرحَّل بشكل مستقل.">
-        <div className="space-y-2">
-          <label className="block max-w-xs">
-            <span className="label">الملف</span>
-            <Select
-              id="file-picker"
-              value={formFileId}
-              onChange={(e) => setFormFileId(e.target.value)}
-            >
-              <option value="">بدون ملف (خزينة عامة)</option>
-              {(files.data?.rows ?? []).map((f) => (
-                <option key={f.id} value={f.id}>{f.file_number} — {f.file_name}</option>
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="حركة جديدة" size="md"
+        subtitle="التحصيلات والتكاليف تُسجَّل من داخل الملف — لأن الخزنة والدولة تُحسبان منه تلقائيًا.">
+        <div className="space-y-3">
+          <div className="rounded-lg bg-ink-50 p-2.5 text-[11px] leading-relaxed text-ink-500 dark:bg-ink-900 dark:text-ink-300">
+            لكل حركة «دولة» و«طريقة دفع» و«خزنة» مشتقة من نوع الملف:
+            <ul className="mt-1 list-inside list-disc">
+              <li>ملف مصر ← خزنة مصر (جنيه أو دولار)</li>
+              <li>ملف الأردن ← خزنة الأردن بالدولار فقط</li>
+              <li>ملف الفيزا ← التحصيل للخزنة الأساسية، والسداد من خزنة الفيزا وحدها</li>
+            </ul>
+          </div>
+          <Field label="اختر الملف">
+            <Select value={formFileId} onChange={(e) => setFormFileId(e.target.value)}>
+              <option value="">— اختر ملفًا —</option>
+              {(files.data?.rows ?? []).map((f: any) => (
+                <option key={f.id} value={f.id}>{f.file_number} — {f.file_name} ({scopeLabel(f.scope)})</option>
               ))}
             </Select>
-          </label>
-          <TransactionForm
-            key={formFileId || 'no-file'}
-            fileId={formFileId || null}
-            categories={boot?.categories ?? []}
-            treasuries={treasuries}
-            allowedKinds={['income', 'expense', 'cost', 'withdrawal', 'return']}
-            onSaved={(n) => {
-              pushToast('success', `تم ترحيل ${n} حركة`);
-              setAddOpen(false);
-              ledger.refresh();
-              report.refresh();
-            }}
-          />
+          </Field>
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="primary" disabled={!formFileId}
+              onClick={() => router.push(`/files/${formFileId}?add=income`)}>
+              <Icon.plus /> تحصيل
+            </Button>
+            <Button size="sm" disabled={!formFileId}
+              onClick={() => router.push(`/files/${formFileId}?add=cost`)}>
+              <Icon.receipt /> تكلفة فعلية
+            </Button>
+            <Button size="sm" variant="ghost"
+              onClick={() => router.push('/withdrawals')}>
+              <Icon.arrowUp /> سحب
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => router.push('/treasury')}>
+              <Icon.swap /> تحويل بين الخزائن
+            </Button>
+          </div>
+          <p className="text-[10px] text-ink-400">
+            الحركات المُرحّلة لا تُعدَّل مباشرة — تُلغى بحركة عكسية مرتبطة للحفاظ على الأثر المحاسبي.
+          </p>
         </div>
       </Modal>
 

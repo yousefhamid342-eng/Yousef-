@@ -1,113 +1,156 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { rpc } from '@/lib/client/api';
 import { pushToast, useRpc } from '@/lib/client/hooks';
 import { useApp } from '@/components/app-shell';
 import { Badge, Button, Field, Icon, Input, Modal, Select, SkeletonRows } from '@/components/ui';
-import { money, formatDate, parseAmount, today, WITHDRAWAL_SUBTYPES } from '@/lib/shared/format';
-import type { Treasury } from '@/lib/shared/types';
+import { money, num, formatDate, parseAmount, today } from '@/lib/shared/format';
+import { withdrawalKindLabel } from '@/lib/shared/labels';
 
+type Kind = 'normal' | 'personal';
+
+/**
+ * Two independent sections, because the spec treats them differently:
+ * a regular withdrawal is operating money out of the business; a personal one
+ * is the owner's own money. Neither is ever a file cost or a file loss.
+ */
 export default function WithdrawalsPage() {
-  const { boot, localCurrency } = useApp();
-  const [formOpen, setFormOpen] = useState<false | 'withdrawal' | 'return'>(false);
-  const [selected, setSelected] = useState<string | null>(null);
-  const people = useRpc<any[]>('people_balances', {}, []);
-  const ledger = useRpc<any[]>('treasury_ledger', { type: 'withdrawal', date_from: null, date_to: null }, []);
-  const returns = useRpc<any[]>('treasury_ledger', { type: 'return', date_from: null, date_to: null }, []);
+  const { localCurrency } = useApp();
+  const regular = useRpc<any[]>('treasury_ledger', { type: 'withdrawal', date_from: null, date_to: null }, []);
+  const [formKind, setFormKind] = useState<Kind | null>(null);
+  const balances = useRpc<any[]>('treasury_balances', {}, []);
 
-  const all = [...(ledger.data ?? []), ...(returns.data ?? [])].sort(
-    (a, b) => String(b.tx_date).localeCompare(String(a.tx_date)) || b.tx_no - a.tx_no,
-  );
-  const filtered = selected ? all.filter((r) => r.person_name === selected) : all;
+  const rows = regular.data ?? [];
+
+  const split = useMemo(() => {
+    const normal: any[] = [];
+    const personal: any[] = [];
+    for (const r of rows) (r.withdrawal_kind === 'personal' ? personal : normal).push(r);
+    const sum = (list: any[], cur: string) =>
+      list.filter((r) => r.currency === cur).reduce((s, r) => s + Number(r.amount), 0);
+    return {
+      normal, personal,
+      normalUsd: sum(normal, 'USD'), normalEgp: sum(normal, 'EGP'),
+      personalUsd: sum(personal, 'USD'), personalEgp: sum(personal, 'EGP'),
+    };
+  }, [rows]);
+
+  // Only real cash boxes: a withdrawal is never a bank transfer or a card.
+  const cashBoxes = (balances.data ?? [])
+    .filter((b) => b.kind === 'cash')
+    .map((b) => ({ id: b.id, name: b.name, currency: b.currency as 'USD' | 'EGP' }));
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-lg font-bold text-ink-900 dark:text-white">السحوبات الشخصية</h1>
+          <h1 className="text-lg font-bold text-ink-900 dark:text-white">السحوبات</h1>
           <p className="text-[11px] text-ink-500 dark:text-ink-300">
-            مسحوبات المالك وسلف الموظفين والمصروفات التشغيلية — تُخصم من الخزينة ولا تؤثر على ربحية الملفات.
+            من الخزينة فقط — لا مسحوبات من البنك. لا تدخل في تكلفة أي ملف ولا في مصروفاته التشغيلية.
           </p>
         </div>
         <div className="flex gap-1">
-          <Button size="sm" variant="primary" onClick={() => setFormOpen('withdrawal')}><Icon.arrowUp /> سحب جديد</Button>
-          <Button size="sm" onClick={() => setFormOpen('return')}><Icon.arrowDown /> إرجاع مبلغ</Button>
+          <Button size="sm" onClick={() => setFormKind('normal')}><Icon.arrowUp /> سحب عادي</Button>
+          <Button size="sm" variant="primary" onClick={() => setFormKind('personal')}>
+            <Icon.arrowUp /> سحب شخصي
+          </Button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {(people.data ?? []).map((p) => (
-          <button key={p.person_name} onClick={() => setSelected(selected === p.person_name ? null : p.person_name)}
-            className={`card p-2.5 text-start transition ${selected === p.person_name ? 'ring-2 ring-brand-400' : ''}`}>
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-ink-800 dark:text-ink-100">{p.person_name}</span>
-              <Badge tone="due">{p.withdrawal_count} سحب</Badge>
-            </div>
-            <div className="mt-1 flex justify-between text-[11px]">
-              <span className="text-ink-400">USD</span>
-              <span className="num font-medium">{money(p.net_usd)}</span>
-            </div>
-            <div className="flex justify-between text-[11px]">
-              <span className="text-ink-400">{localCurrency}</span>
-              <span className="num font-medium">{money(p.net_egp)}</span>
-            </div>
-            <div className="mt-0.5 text-[10px] text-ink-400">
-              سُحب {money(p.withdrawn_usd)} / أُرجع {money(p.returned_usd)}
-            </div>
-          </button>
-        ))}
-        {(people.data ?? []).length === 0 && !people.loading && (
-          <div className="card col-span-full p-6 text-center text-[12px] text-ink-400">
-            لا توجد سحوبات مسجلة. اضغط «سحب جديد» للبدء.
-          </div>
-        )}
-      </div>
-
-      <div className="card overflow-hidden">
-        <div className="flex items-center justify-between border-b border-ink-200 p-2 text-[12px] dark:border-ink-700">
-          <span className="font-semibold text-ink-700 dark:text-ink-100">
-            {selected ? `حركات ${selected}` : 'كل الحركات'}
-          </span>
-          {selected && <Button size="xs" variant="ghost" onClick={() => setSelected(null)}><Icon.close /> إلغاء التصفية</Button>}
-        </div>
-        <div className="max-h-[26rem] overflow-auto scroll-thin">
-          <table className="grid-table w-full text-[12px]">
-            <thead><tr><th>#</th><th>التاريخ</th><th>الشخص</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>USD</th><th>EGP</th><th>الخزينة</th></tr></thead>
-            <tbody>
-              {ledger.loading ? <SkeletonRows rows={6} cols={9} /> : filtered.length === 0 ? (
-                <tr><td colSpan={9} className="py-8 text-center text-ink-400">لا توجد حركات.</td></tr>
-              ) : filtered.map((r) => (
-                <tr key={r.id}>
-                  <td className="num text-ink-400">{r.tx_no}</td>
-                  <td className="ltr-force">{formatDate(r.tx_date)}</td>
-                  <td className="font-medium">{r.person_name}</td>
-                  <td>{r.type === 'withdrawal' ? <Badge tone="due">سحب</Badge> : <Badge tone="profit">إرجاع</Badge>}</td>
-                  <td className="max-w-56 truncate">{r.description || '—'}</td>
-                  <td className="num">{money(r.amount)} {r.currency}</td>
-                  <td className="num">{money(r.amount_usd)}</td>
-                  <td className="num">{money(r.amount_egp)}</td>
-                  <td className="text-ink-500">{(boot?.treasuries ?? []).find((t: any) => t.id === r.treasury_id)?.name ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <Section
+          title="السحوبات العادية"
+          hint="مصروف تشغيلي للمالك أو للشركة — يخرج من الخزينة، ولا يُحمَّل على أي ملف."
+          rows={split.normal}
+          loading={regular.loading}
+          totals={{ usd: split.normalUsd, egp: split.normalEgp }}
+          localCurrency={localCurrency}
+          tone="due"
+          onAdd={() => setFormKind('normal')}
+        />
+        <Section
+          title="السحوبات الشخصية"
+          hint="مال المالك الشخصي — منفصل تمامًا عن حساب الأرباح ولا يظهر في تكلفة أي ملف."
+          rows={split.personal}
+          loading={regular.loading}
+          totals={{ usd: split.personalUsd, egp: split.personalEgp }}
+          localCurrency={localCurrency}
+          tone="loss"
+          onAdd={() => setFormKind('personal')}
+        />
       </div>
 
       <WithdrawalModal
-        mode={formOpen || null}
-        onClose={() => setFormOpen(false)}
-        treasuries={(boot?.treasuries ?? []) as Treasury[]}
-        onSaved={() => { setFormOpen(false); people.refresh(); ledger.refresh(); returns.refresh(); }}
+        kind={formKind}
+        cashBoxes={cashBoxes}
+        onClose={() => setFormKind(null)}
+        onSaved={() => { setFormKind(null); regular.refresh(); balances.refresh(); }}
       />
     </div>
   );
 }
 
-function WithdrawalModal({ mode, onClose, treasuries, onSaved }: {
-  mode: 'withdrawal' | 'return' | null;
-  onClose: () => void; treasuries: Treasury[]; onSaved: () => void;
+function Section({
+  title, hint, rows, loading, totals, localCurrency, tone, onAdd,
+}: {
+  title: string; hint: string; rows: any[]; loading: boolean;
+  totals: { usd: number; egp: number }; localCurrency: string;
+  tone: 'due' | 'loss'; onAdd: () => void;
+}) {
+  return (
+    <section className="card overflow-hidden">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-ink-200 px-3 py-2 dark:border-ink-700">
+        <div>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[12px] font-semibold text-ink-700 dark:text-ink-100">{title}</h2>
+            <Badge tone={tone}>{num(rows.length, { decimals: 0 })} سحب</Badge>
+          </div>
+          <p className="mt-0.5 max-w-sm text-[10px] text-ink-400">{hint}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="text-end">
+            <div className="num text-[12px] font-bold text-ink-800 dark:text-ink-100">{money(totals.usd, 'USD')}</div>
+            <div className="num text-[10px] text-ink-400">{money(totals.egp)} {localCurrency}</div>
+          </div>
+          <Button size="xs" variant="ghost" onClick={onAdd} aria-label="إضافة"><Icon.plus /></Button>
+        </div>
+      </div>
+      <div className="max-h-80 overflow-auto scroll-thin">
+        <table className="w-full text-[12px]">
+          <thead className="sticky top-0 bg-ink-100 text-[10px] text-ink-600 dark:bg-ink-700 dark:text-ink-100">
+            <tr>
+              <th className="px-2 py-1.5 text-start">التاريخ</th>
+              <th className="px-2 py-1.5 text-start">الشخص</th>
+              <th className="px-2 py-1.5 text-start">البيان</th>
+              <th className="px-2 py-1.5 text-start">المبلغ</th>
+              <th className="px-2 py-1.5 text-start">الخزينة</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? <SkeletonRows rows={4} cols={5} /> : rows.length === 0 ? (
+              <tr><td colSpan={5} className="py-6 text-center text-ink-400">لا توجد سحوبات.</td></tr>
+            ) : rows.map((r) => (
+              <tr key={r.id} className="border-b border-ink-100 last:border-0 dark:border-ink-700/60">
+                <td className="ltr-force px-2 py-1">{formatDate(r.tx_date)}</td>
+                <td className="px-2 py-1 font-medium">{r.person_name || '—'}</td>
+                <td className="max-w-40 truncate px-2 py-1 text-ink-500" title={r.description}>{r.description || '—'}</td>
+                <td className="num px-2 py-1 font-semibold">{money(r.amount)} {r.currency}</td>
+                <td className="px-2 py-1 text-ink-500">{r.treasury_name ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function WithdrawalModal({
+  kind, cashBoxes, onClose, onSaved,
+}: {
+  kind: Kind | null; cashBoxes: { id: string; name: string; currency: 'USD' | 'EGP' }[];
+  onClose: () => void; onSaved: () => void;
 }) {
   const [person, setPerson] = useState('');
   const [amount, setAmount] = useState('');
@@ -115,28 +158,32 @@ function WithdrawalModal({ mode, onClose, treasuries, onSaved }: {
   const [treasuryId, setTreasuryId] = useState('');
   const [date, setDate] = useState(today());
   const [reason, setReason] = useState('');
-  const [subtype, setSubtype] = useState('owner_drawing');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isReturn = mode === 'return';
+  const boxes = cashBoxes.filter((b) => b.currency === currency);
+  const isPersonal = kind === 'personal';
 
   async function submit() {
-    setBusy(true);
     setError(null);
+    const value = parseAmount(amount);
+    if (value <= 0) return setError('أدخل مبلغًا صحيحًا');
+    if (!person.trim()) return setError('اسم الشخص مطلوب');
+    if (!treasuryId) return setError('اختر الخزينة — المسحوبات من الخزينة فقط');
+    setBusy(true);
     try {
-      await rpc(isReturn ? 'add_withdrawal_return' : 'add_withdrawal', {
-        person_name: person,
-        amount: parseAmount(amount),
+      await rpc(isPersonal ? 'add_personal_withdrawal' : 'withdrawals_regular', {
+        person_name: person.trim(),
+        amount: value,
         currency,
-        treasury_id: treasuryId || treasuries.find((t) => t.currency === currency)?.id,
+        treasury_id: treasuryId,
         tx_date: date,
-        description: reason || (isReturn ? 'إرجاع سحب' : 'سحب شخصي'),
-        subtype: isReturn ? null : subtype,
+        description: reason.trim() || null,
       });
-      onSaved();
+      pushToast('success', isPersonal ? 'تم تسجيل السحب الشخصي' : 'تم تسجيل السحب العادي',
+        'خُصم من الخزينة ولم يؤثر على ربح أي ملف');
       setPerson(''); setAmount(''); setReason('');
-      pushToast('success', isReturn ? 'تم تسجيل الإرجاع' : 'تم تسجيل السحب');
+      onSaved();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -145,40 +192,54 @@ function WithdrawalModal({ mode, onClose, treasuries, onSaved }: {
   }
 
   return (
-    <Modal open={!!mode} onClose={onClose} title={isReturn ? 'إرجاع مبلغ مسحوب' : 'سحب شخصي جديد'} size="sm"
-      subtitle={isReturn ? 'يُضاف إلى الخزينة ويُخصم من رصيد الشخص المسحوب.' : 'يُخصم من الخزينة فورًا. لا يؤثر على ربحية أي ملف.'}
-      footer={<><Button onClick={onClose}>إلغاء</Button><Button variant="primary" loading={busy} onClick={submit}>{isReturn ? 'تسجيل الإرجاع' : 'تسجيل السحب'}</Button></>}>
+    <Modal
+      open={!!kind}
+      onClose={onClose}
+      title={isPersonal ? 'سحب شخصي' : 'سحب عادي'}
+      subtitle={isPersonal
+        ? 'مال المالك الشخصي — منفصل عن الأرباح ولا يدخل في تكلفة الملفات.'
+        : 'مصروف تشغيلي — يخرج من الخزينة ولا يُحمَّل على ملف.'}
+      size="sm"
+      footer={<><Button onClick={onClose}>إلغاء</Button><Button variant="primary" loading={busy} onClick={submit}>تسجيل السحب</Button></>}
+    >
       <div className="grid grid-cols-2 gap-2">
         <Field label="اسم الشخص" className="col-span-2">
-          <Input value={person} onChange={(e) => setPerson(e.target.value)} placeholder="مثال: محمود / أحمد" />
+          <Input value={person} onChange={(e) => setPerson(e.target.value)} placeholder="مثال: محمود" />
         </Field>
         <Field label="المبلغ">
-          <Input numeric inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <Input numeric value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <Field label="العملة">
-          <Select value={currency} onChange={(e) => setCurrency(e.target.value as 'USD' | 'EGP')}>
-            <option value="USD">USD</option><option value="EGP">EGP</option>
+          <Select value={currency} onChange={(e) => {
+            const cur = e.target.value as 'USD' | 'EGP';
+            setCurrency(cur);
+            setTreasuryId(cashBoxes.find((b) => b.currency === cur)?.id ?? '');
+          }}>
+            <option value="EGP">EGP</option><option value="USD">USD</option>
           </Select>
         </Field>
-        <Field label="الخزينة">
+        <Field label="الخزينة" hint="نقدية فقط — لا بنك" className="col-span-2">
           <Select value={treasuryId} onChange={(e) => setTreasuryId(e.target.value)}>
-            <option value="">— الافتراضية —</option>
-            {treasuries.filter((t) => t.currency === currency).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            <option value="">— اختر —</option>
+            {boxes.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
           </Select>
         </Field>
         <Field label="التاريخ"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
-        {!isReturn && (
-          <Field label="النوع" className="col-span-2">
-            <Select value={subtype} onChange={(e) => setSubtype(e.target.value)}>
-              {WITHDRAWAL_SUBTYPES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-            </Select>
-          </Field>
-        )}
-        <Field label="السبب / البيان" className="col-span-2">
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="اختياري" />
-        </Field>
+        <Field label="السبب"><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="اختياري" /></Field>
+        <PassThrough kind={kind} />
         {error && <p className="col-span-2 rounded bg-loss/10 px-2 py-1 text-[11px] text-loss">{error}</p>}
       </div>
     </Modal>
+  );
+}
+
+function PassThrough({ kind }: { kind: Kind | null }) {
+  if (!kind) return null;
+  return (
+    <p className="col-span-2 rounded bg-ink-50 px-2 py-1 text-[10px] text-ink-500 dark:bg-ink-900 dark:text-ink-300">
+      {kind === 'personal'
+        ? 'يُسجَّل كسحب شخصي ويُستثنى من تكلفة الملفات ومن المصروف التشغيلي.'
+        : `يُسجَّل كـ«${withdrawalKindLabel('normal')}» ويُستثنى من تكلفة الملفات.`}
+    </p>
   );
 }
