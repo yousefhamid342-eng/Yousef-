@@ -113,6 +113,7 @@ create table if not exists public.file_costs (
   exchange_rate  numeric(18,6) not null check (exchange_rate > 0),
   amount_usd     numeric(18,2) not null check (amount_usd >= 0),
   paid_amount    numeric(18,2) not null default 0 check (paid_amount >= 0),
+  cost_date      date not null default current_date,
   due_date       date,
   description    text,
   status         text not null default 'unpaid' check (status in ('unpaid', 'partial', 'paid')),
@@ -155,6 +156,21 @@ begin
   end if;
 end $$;
 
+-- A file has four live states: open, completed, closed, archived. 'completed'
+-- means the work is done but the money may still be settling; 'closed' means
+-- the owner has signed it off. Neither deletes a balance.
+do $$
+declare c record;
+begin
+  select conname into c from pg_constraint
+   where conrelid = 'public.files'::regclass and conname = 'files_status_check';
+  if c is not null then
+    alter table public.files drop constraint files_status_check;
+  end if;
+  alter table public.files add constraint files_status_check
+    check (status in ('draft', 'open', 'completed', 'closed', 'archived'));
+end $$;
+
 create index if not exists transactions_country_idx on public.transactions(country_code);
 create index if not exists transactions_cost_idx on public.transactions(cost_id);
 
@@ -186,6 +202,98 @@ alter table public.transactions add column cash_direction text generated always 
                                          when subtype = 'out' then 'out' else 'none' end
       else 'none'
     end) stored;
+
+-- cash_usd / cash_egp drive every derived balance, so the two transfer legs must
+-- move money there too. Without this the pair posted and changed nothing —
+-- cash_direction alone is never enough: the amounts are a separate expression.
+alter table public.transactions drop column if exists cash_usd cascade;
+alter table public.transactions add column cash_usd numeric(18,2) generated always as (
+    (case when is_reversal then -1 else 1 end) *
+    (case
+      when is_posted is not true then 0
+      when type in ('income', 'return', 'transfer_in') then amount_usd
+      when type in ('expense', 'withdrawal', 'refund', 'payment', 'transfer_out') then -amount_usd
+      when type = 'cost' then case when is_paid then -amount_usd else 0 end
+      when type = 'exchange' then case fx_direction when 'in' then amount_usd when 'out' then -amount_usd else 0 end
+      when type = 'adjustment' then case subtype when 'in' then amount_usd when 'out' then -amount_usd else 0 end
+      else 0 end)) stored;
+
+alter table public.transactions drop column if exists cash_egp cascade;
+alter table public.transactions add column cash_egp numeric(18,2) generated always as (
+    (case when is_reversal then -1 else 1 end) *
+    (case
+      when is_posted is not true then 0
+      when type in ('income', 'return', 'transfer_in') then amount_egp
+      when type in ('expense', 'withdrawal', 'refund', 'payment', 'transfer_out') then -amount_egp
+      when type = 'cost' then case when is_paid then -amount_egp else 0 end
+      when type = 'exchange' then case fx_direction when 'in' then amount_egp when 'out' then -amount_egp else 0 end
+      when type = 'adjustment' then case subtype when 'in' then amount_egp when 'out' then -amount_egp else 0 end
+      else 0 end)) stored;
+
+-- Dropping the generated cash columns cascades into every view built on them,
+-- so the cash book is rebuilt here — with the transfer legs counted and the
+-- withdrawal kind exposed so personal drawings stay separable.
+create or replace view public.v_treasury_ledger as
+select
+  tr.id,
+  tr.tx_no,
+  tr.tx_date,
+  tr.type,
+  tr.subtype,
+  tr.category,
+  coalesce(nullif(tr.description, ''), fc.name_ar, '')::text as description,
+  tr.amount,
+  tr.currency,
+  tr.exchange_rate,
+  tr.amount_usd,
+  tr.amount_egp,
+  tr.cash_direction,
+  tr.withdrawal_kind,
+  tr.country_code,
+  tr.method,
+  (case when tr.currency = 'USD' then tr.cash_usd else tr.cash_egp end)::numeric(18,2) as cash_change,
+  tr.treasury_id,
+  tr.file_id,
+  f.file_number,
+  f.file_name,
+  tr.person_name,
+  tr.is_posted,
+  tr.voided_at,
+  tr.reversal_of,
+  tr.fx_group,
+  tr.fx_direction,
+  tr.created_at,
+  sum(case when tr.currency = 'USD' then tr.cash_usd else tr.cash_egp end)
+    over (partition by tr.treasury_id order by tr.tx_date, tr.tx_no
+          rows between unbounded preceding and current row)::numeric(18,2) as running_balance
+from public.transactions tr
+left join public.files f on f.id = tr.file_id
+left join public.expense_categories fc on fc.code = tr.category
+where tr.is_posted and tr.voided_at is null;
+
+/**
+ * treasury_ledger_book — the cash book the treasury and withdrawals screens read.
+ *
+ * 0014 re-declares it so every row carries `withdrawal_kind` (normal vs personal),
+ * `country_code` and `method`: the withdrawals page splits its two sections on
+ * that column, and without it every personal drawing looked like a normal one.
+ */
+create or replace function public.treasury_ledger_book(p jsonb default '{}'::jsonb)
+returns jsonb language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(jsonb_agg(x order by x.tx_date, x.tx_no), '[]'::jsonb) from (
+    select id, tx_no, tx_date, type, subtype, category, description, amount, currency,
+           exchange_rate, amount_usd, amount_egp, cash_direction, cash_change, treasury_id,
+           file_id, file_number, file_name, person_name, running_balance, fx_group, fx_direction,
+           withdrawal_kind, country_code, method
+      from public.v_treasury_ledger
+     where (nullif(p->>'treasury_id', '') is null or treasury_id = (p->>'treasury_id')::uuid)
+       and (nullif(p->>'type', '') is null or type = p->>'type')
+       and (nullif(p->>'date_from', '') is null or tx_date >= (p->>'date_from')::date)
+       and (nullif(p->>'date_to', '') is null or tx_date <= (p->>'date_to')::date)
+     order by tx_date desc, tx_no desc
+     limit 500
+  ) x
+$$;
 
 -- The treasury balance view has to expose the box kind so the dashboard can
 -- show only the two main cashiers (column order changes, so it is rebuilt).
@@ -482,7 +590,7 @@ begin
 
   insert into public.file_costs (
     file_id, cost_type, country_code, supplier, amount, currency, exchange_rate,
-    amount_usd, due_date, description, created_by, updated_by)
+    amount_usd, cost_date, due_date, description, created_by, updated_by)
   values (
     f.id,
     coalesce(nullif(btrim(coalesce(p->>'cost_type', '')), ''), 'other'),
@@ -490,6 +598,7 @@ begin
     nullif(btrim(coalesce(p->>'supplier', '')), ''),
     v_amount, v_currency, v_rate,
     round(case when v_currency = 'USD' then v_amount else v_amount / v_rate end, 2),
+    coalesce(nullif(p->>'cost_date', '')::date, v_date),
     nullif(p->>'due_date', '')::date,
     nullif(btrim(coalesce(p->>'description', '')), ''),
     public.current_user_id(), public.current_user_id())
@@ -950,7 +1059,7 @@ returns jsonb language sql stable security definer set search_path = public, pg_
   select coalesce(jsonb_agg(x order by x.created_at), '[]'::jsonb) from (
     select c.id, c.cost_type, c.country_code, c.supplier, c.amount, c.currency,
            c.exchange_rate, c.amount_usd, c.paid_amount,
-           round(c.amount - c.paid_amount, 2) as remaining, c.due_date,
+           round(c.amount - c.paid_amount, 2) as remaining, c.cost_date, c.due_date,
            c.description, c.status, c.created_at
       from public.file_costs c
      where c.file_id = p_file_id and c.is_void = false
@@ -963,7 +1072,7 @@ returns jsonb language sql stable security definer set search_path = public, pg_
   select coalesce(jsonb_agg(x order by x.days_left nulls last, x.due_date), '[]'::jsonb) from (
     select c.id, c.file_id, f.file_number, f.file_name, c.cost_type, c.country_code,
            c.supplier, c.currency, c.amount, c.paid_amount,
-           round(c.amount - c.paid_amount, 2) as remaining, c.due_date,
+           round(c.amount - c.paid_amount, 2) as remaining, c.cost_date, c.due_date,
            (c.due_date - current_date) as days_left
       from public.file_costs c
       join public.files f on f.id = c.file_id
@@ -1139,6 +1248,124 @@ begin
    where id = (v_new->>'id')::uuid and reversal_of is null;
   perform public.audit('transactions', p_id::text, 'correct', to_jsonb(t), v_new);
   return v_new;
+end $$;
+
+/**
+ * close_check — what the owner must be warned about BEFORE closing a file.
+ * Closing never deletes a balance; these are the things that would silently
+ * survive the close and surprise someone later.
+ */
+create or replace function public.close_check(p_id uuid)
+returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  v record;
+begin
+  perform public.require_user();
+  select * into v from public.v_file_financials where id = p_id;
+  if v is null then raise exception 'FILE_NOT_FOUND'; end if;
+  return jsonb_build_object(
+    'can_close', true,
+    'remaining_customer_usd', v.remaining_customer_balance_usd,
+    'payables_usd', v.remaining_unpaid_costs_usd,
+    'unpaid_cost_count', v.unpaid_cost_count,
+    'unrecorded_costs', (v.actual_cost_usd = 0 and v.selling_price_usd > 0),
+    'unreviewed_transactions', coalesce((
+      select count(*) from public.transactions t
+       where t.file_id = p_id and t.is_posted and t.voided_at is null
+         and t.country_code is null), 0),
+    'payment_status', v.payment_status,
+    'warnings', (
+      select coalesce(jsonb_agg(w), '[]'::jsonb) from (
+        select 'متبقي على العميل ' || to_char(v.remaining_customer_balance_usd, 'FM999999990.00') || ' USD' as w
+         where v.remaining_customer_balance_usd > 0.004
+        union all
+        select 'تكاليف غير مسددة ' || to_char(v.remaining_unpaid_costs_usd, 'FM999999990.00') || ' USD'
+         where v.remaining_unpaid_costs_usd > 0.004
+        union all
+        select 'لا توجد تكاليف مسجلة على الملف' where v.actual_cost_usd = 0 and v.selling_price_usd > 0
+      ) x
+    ));
+end $$;
+
+/**
+ * file_detail — the whole file in one payload.
+ *
+ * 0014 replaces the 0004 version so that:
+ *   • `costs` are the real cost LINES (file_costs), which are the only source
+ *     of a file's cost — the old expense-transaction rows stay visible in
+ *     `transactions` and are no longer reported as costs;
+ *   • every transaction carries its country and payment method, so a shared
+ *     file shows which country each movement belongs to.
+ */
+create or replace function public.file_detail(p_id uuid)
+returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  v_file jsonb;
+  v_tx jsonb;
+  v_costs jsonb;
+  v_journal jsonb;
+  v_alloc jsonb;
+begin
+  perform public.require_user();
+  select to_jsonb(v) into v_file from public.v_file_financials v where v.id = p_id;
+  if v_file is null then raise exception 'FILE_NOT_FOUND'; end if;
+
+  select coalesce(jsonb_agg(t order by t.tx_date, t.tx_no), '[]'::jsonb) into v_tx
+    from (
+      select tr.id, tr.tx_no, tr.tx_date, tr.type, tr.subtype, tr.category,
+             coalesce(nullif(tr.description, ''), fc.name_ar, '') as description,
+             tr.amount, tr.currency, tr.exchange_rate, tr.amount_usd, tr.amount_egp,
+             tr.is_paid, tr.cash_direction, tr.country_code, tr.method, tr.cost_id,
+             tr.withdrawal_kind,
+             (case when tr.currency = 'USD' then tr.cash_usd else tr.cash_egp end) as cash_change,
+             tr.treasury_id, tw.name as treasury_name,
+             tr.person_name, tr.counterparty,
+             sum(tr.cash_usd) over (order by tr.tx_date, tr.tx_no
+                                    rows between unbounded preceding and current row) as running_usd,
+             sum(tr.cash_egp) over (order by tr.tx_date, tr.tx_no
+                                    rows between unbounded preceding and current row) as running_egp,
+             tr.is_reversal, tr.reversal_of, tr.voided_at, tr.created_at
+        from public.transactions tr
+        left join public.treasuries tw on tw.id = tr.treasury_id
+        left join public.expense_categories fc on fc.code = tr.category
+       where tr.file_id = p_id and tr.is_posted and tr.voided_at is null
+    ) t;
+
+  -- Same shape as public.file_costs_report so the workspace can use either.
+  select coalesce(jsonb_agg(c order by c.created_at), '[]'::jsonb) into v_costs
+    from (
+      select c.id, c.cost_type, c.country_code, c.supplier, c.amount, c.currency,
+             c.exchange_rate, c.amount_usd, c.paid_amount,
+             round(c.amount - c.paid_amount, 2) as remaining,
+             c.cost_date, c.due_date, c.description, c.status, c.created_at
+        from public.file_costs c
+       where c.file_id = p_id and c.is_void = false
+    ) c;
+
+  select coalesce(jsonb_agg(j order by j.entry_no, j.line_no), '[]'::jsonb) into v_journal
+    from (
+      select je.entry_no, je.entry_date, jl.line_no, jl.account_code, a.name as account_name,
+             jl.debit, jl.credit, jl.memo, je.source_type, je.is_reversal
+        from public.journal_entries je
+        join public.journal_lines jl on jl.entry_id = je.id
+        join public.accounts a on a.code = jl.account_code
+       where je.file_id = p_id
+    ) j;
+
+  select coalesce(jsonb_agg(a), '[]'::jsonb) into v_alloc
+    from (
+      select al.id, al.cost_tx_id, al.payment_tx_id, al.amount_usd, al.amount_egp,
+             pt.tx_date as payment_date, pt.description
+        from public.cost_allocations al
+        join public.transactions ct on ct.id = al.cost_tx_id
+        join public.transactions pt on pt.id = al.payment_tx_id
+       where ct.file_id = p_id
+    ) a;
+
+  return jsonb_build_object(
+    'file', v_file, 'transactions', v_tx, 'costs', v_costs,
+    'journal', v_journal, 'allocations', v_alloc,
+    'reporting_rate', public.reporting_rate());
 end $$;
 
 /** Per-treasury month roll-up for the treasury page month switcher. */
@@ -1331,6 +1558,7 @@ begin
     when 'treasury_months'      then public.treasury_months(coalesce(p_payload, '{}'::jsonb))
     when 'file_mini'            then public.file_mini((p_payload->>'id')::uuid)
     when 'withdrawals_regular'  then public.add_regular_withdrawal(coalesce(p_payload, '{}'::jsonb))
+    when 'add_personal_withdrawal' then public.add_personal_withdrawal(coalesce(p_payload, '{}'::jsonb))
     when 'refresh_file_totals'  then to_jsonb(public.refresh_all_file_totals())
     when 'file_transactions'    then public.file_transactions((p_payload->>'file_id')::uuid)
     when 'create_file'          then public.create_file(p_payload)
@@ -1339,6 +1567,7 @@ begin
                                    nullif(p_payload->>'row_version', '')::int)
     when 'update_files_bulk'    then public.update_files_bulk(coalesce(p_payload->'patches', '[]'::jsonb))
     when 'close_file'           then public.close_file((p_payload->>'id')::uuid)
+    when 'close_check'          then public.close_check((p_payload->>'id')::uuid)
     when 'reopen_file'          then public.reopen_file((p_payload->>'id')::uuid)
     when 'archive_file'         then public.archive_file((p_payload->>'id')::uuid)
     when 'restore_file'         then public.restore_file((p_payload->>'id')::uuid)
@@ -1416,7 +1645,10 @@ costs as (
 recv as (
   select x.file_id,
          coalesce(sum(x.amount_usd) filter (where x.country_code = 'EG'), 0)::numeric(18,2) as received_eg_usd,
-         coalesce(sum(x.amount_usd) filter (where x.country_code = 'JO'), 0)::numeric(18,2) as received_jo_usd
+         coalesce(sum(x.amount_usd) filter (where x.country_code = 'JO'), 0)::numeric(18,2) as received_jo_usd,
+         -- A receipt either landed in a treasury box or went through the bank.
+         coalesce(sum(x.amount_usd) filter (where coalesce(x.method, 'cash') = 'bank'), 0)::numeric(18,2) as paid_in_bank_usd,
+         coalesce(sum(x.amount_usd) filter (where coalesce(x.method, 'cash') <> 'bank'), 0)::numeric(18,2) as paid_in_treasury_usd
     from public.transactions x
    where x.is_posted and x.voided_at is null and x.type = 'income'
    group by x.file_id
@@ -1458,6 +1690,8 @@ select
   coalesce(t.refunds_usd, 0)::numeric(18,2) as refunds_usd,
   coalesce(r.received_eg_usd, 0)::numeric(18,2) as received_eg_usd,
   coalesce(r.received_jo_usd, 0)::numeric(18,2) as received_jo_usd,
+  coalesce(r.paid_in_treasury_usd, 0)::numeric(18,2) as paid_in_treasury_usd,
+  coalesce(r.paid_in_bank_usd, 0)::numeric(18,2) as paid_in_bank_usd,
   case when f.invoice_posted_usd <> 0
        then f.invoice_posted_usd else f.selling_price_usd end::numeric(18,2) as revenue_usd,
   case when f.invoice_posted_usd <> 0
@@ -1623,8 +1857,7 @@ begin
       'persons', coalesce(sum(f.persons), 0::bigint),
       'total_sales_usd', coalesce(sum(f.selling_price_usd), 0),
       'total_sales_egp', coalesce(sum(f.selling_price_egp), 0),
-      'total_estimated_cost_usd', coalesce(sum(f.actual_cost_usd), 0),
-      'total_estimated_cost_egp', coalesce(sum(f.actual_cost_usd) * v_rate, 0),
+
       'total_actual_cost_usd', coalesce(sum(f.actual_cost_usd), 0),
       'total_actual_cost_egp', coalesce(sum(f.actual_cost_egp), 0),
       'cost_eg_usd', coalesce(sum(f.cost_eg_usd), 0),
@@ -1633,12 +1866,11 @@ begin
       'total_spent_egp', coalesce(sum(f.spent_total_egp), 0),
       'total_collections_usd', coalesce(sum(f.received_total_usd), 0),
       'total_collections_egp', coalesce(sum(f.received_total_egp), 0),
-      'total_expected_profit_usd', coalesce(sum(f.actual_profit_usd), 0),
+
       'total_profit_usd', coalesce(sum(f.actual_profit_usd) filter (where f.actual_profit_usd > 0), 0),
       'total_loss_usd', coalesce(sum(f.actual_profit_usd) filter (where f.actual_profit_usd < 0), 0),
       'net_profit_usd', coalesce(sum(f.actual_profit_usd), 0),
-      'total_cost_deficit_usd', 0,
-      'total_cost_savings_usd', 0,
+
       'outstanding_customer_usd', coalesce(sum(f.remaining_customer_balance_usd), 0),
       'customer_overpayment_usd', coalesce(sum(f.customer_overpayment_usd), 0),
       'outstanding_supplier_usd', coalesce(sum(f.remaining_unpaid_costs_usd), 0),
@@ -1812,7 +2044,7 @@ end $$;
 -- A personal withdrawal is an owner's drawing: it reduces that person's balance
 -- and never becomes a file cost or an operating expense.
 create or replace function public.add_personal_withdrawal(p jsonb)
-returns jsonb language plpgsql as $$
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   perform public.require_user();
   return public.add_transaction(p || jsonb_build_object(
@@ -1821,37 +2053,4 @@ end $$;
 
 -- Dropping cash_direction (to widen its rule) drops the views built on it, so
 -- the cash book is rebuilt here exactly as before.
-create or replace view public.v_treasury_ledger as
-select
-  tr.id,
-  tr.tx_no,
-  tr.tx_date,
-  tr.type,
-  tr.subtype,
-  tr.category,
-  coalesce(nullif(tr.description, ''), fc.name_ar, '')::text as description,
-  tr.amount,
-  tr.currency,
-  tr.exchange_rate,
-  tr.amount_usd,
-  tr.amount_egp,
-  tr.cash_direction,
-  (case when tr.currency = 'USD' then tr.cash_usd else tr.cash_egp end)::numeric(18,2) as cash_change,
-  tr.treasury_id,
-  tr.file_id,
-  f.file_number,
-  f.file_name,
-  tr.person_name,
-  tr.is_posted,
-  tr.voided_at,
-  tr.reversal_of,
-  tr.fx_group,
-  tr.fx_direction,
-  tr.created_at,
-  sum(case when tr.currency = 'USD' then tr.cash_usd else tr.cash_egp end)
-    over (partition by tr.treasury_id order by tr.tx_date, tr.tx_no
-          rows between unbounded preceding and current row)::numeric(18,2) as running_balance
-from public.transactions tr
-left join public.files f on f.id = tr.file_id
-left join public.expense_categories fc on fc.code = tr.category
-where tr.is_posted and tr.voided_at is null;
+

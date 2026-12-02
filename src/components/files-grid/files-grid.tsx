@@ -4,13 +4,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { rpc, ApiClientError, downloadExport } from '@/lib/client/api';
-import { pushToast, useDebounced, useLocalStorage } from '@/lib/client/hooks';
+import { pushToast, useDebounced, useLocalStorage, useRpc } from '@/lib/client/hooks';
 import {
   COLUMN_MAP, DEFAULT_LAYOUT, FILE_COLUMNS, ESSENTIAL_COLUMNS,
 } from '@/lib/shared/columns';
 import {
   formatDate, money, num, parseAmount, rowVisualStatus, statusLabel, toneClass,
 } from '@/lib/shared/format';
+import {
+  fileTypeLabel, paymentStatusLabel, paymentStatusTone, scopeLabel,
+} from '@/lib/shared/labels';
 import type { FileRow, FilesReport } from '@/lib/shared/types';
 import { Badge, Button, ConfirmDialog, Dropdown, Icon, Input, MenuItem, Select, SkeletonRows, Tip } from '@/components/ui';
 import { CellEditor } from './cell-editor';
@@ -26,9 +29,16 @@ type Filters = {
   date_from: string;
   date_to: string;
   customer_id: string;
+  month: string;
+  nationality: string;
+  scope: string;
+  file_type: string;
 };
 
-const EMPTY_FILTERS: Filters = { search: '', status: '', flag: '', date_from: '', date_to: '', customer_id: '' };
+const EMPTY_FILTERS: Filters = {
+  search: '', status: '', flag: '', date_from: '', date_to: '', customer_id: '',
+  month: '', nationality: '', scope: '', file_type: '',
+};
 
 const FLAGS = [
   { value: '', label: 'كل الملفات' },
@@ -39,6 +49,8 @@ const FLAGS = [
   { value: 'overpaid', label: 'زيادة سداد' },
   { value: 'fully_paid', label: 'مسددة بالكامل' },
   { value: 'unpaid_costs', label: 'تكاليف غير مسددة' },
+  { value: 'unpaid', label: 'لم يدفع' },
+  { value: 'late', label: 'متأخرة' },
   { value: 'open', label: 'مفتوحة' },
   { value: 'closed', label: 'مقفلة' },
 ];
@@ -73,6 +85,8 @@ export function FilesGrid({
   // refusal instead of failing after the user has already confirmed.
   const [deleteGuard, setDeleteGuard] = useState<{ canDelete: boolean; reason: string | null } | null>(null);
   const debouncedSearch = useDebounced(filters.search);
+  const fileMonths = useRpc<{ month_start: string; label: string; files_count: number }[]>('file_months', {}, []);
+  const nationalities = useRpc<{ code: string; name_ar: string }[]>('nationalities_list', {}, []);
 
   const activeFilters = useMemo(
     () => ({ ...filters, search: debouncedSearch }),
@@ -347,11 +361,45 @@ export function FilesGrid({
             <Input type="date" value={filters.date_to} className="input-sm mt-0.5"
               onChange={(e) => setFilters((f) => ({ ...f, date_to: e.target.value }))} />
           </label>
+          <label className="text-[11px] text-ink-500">الشهر
+            <Select value={filters.month} className="input-sm mt-0.5"
+              onChange={(e) => setFilters((f) => ({ ...f, month: e.target.value }))}>
+              <option value="">كل الشهور</option>
+              {(fileMonths.data ?? []).map((m) => (
+                <option key={m.month_start} value={m.month_start}>{m.label} ({m.files_count})</option>
+              ))}
+            </Select>
+          </label>
+          <label className="text-[11px] text-ink-500">الجنسية
+            <Select value={filters.nationality} className="input-sm mt-0.5"
+              onChange={(e) => setFilters((f) => ({ ...f, nationality: e.target.value }))}>
+              <option value="">الكل</option>
+              {(nationalities.data ?? []).map((n) => <option key={n.code} value={n.code}>{n.name_ar}</option>)}
+            </Select>
+          </label>
+          <label className="text-[11px] text-ink-500">الدولة
+            <Select value={filters.scope} className="input-sm mt-0.5"
+              onChange={(e) => setFilters((f) => ({ ...f, scope: e.target.value }))}>
+              <option value="">الكل</option>
+              <option value="EG">مصر</option>
+              <option value="JO">الأردن</option>
+              <option value="BOTH">مشترك</option>
+            </Select>
+          </label>
+          <label className="text-[11px] text-ink-500">النوع
+            <Select value={filters.file_type} className="input-sm mt-0.5"
+              onChange={(e) => setFilters((f) => ({ ...f, file_type: e.target.value }))}>
+              <option value="">الكل</option>
+              <option value="regular">عادي</option>
+              <option value="visa_only">فيزا فقط</option>
+            </Select>
+          </label>
           <label className="text-[11px] text-ink-500">الحالة
             <Select value={filters.status} className="input-sm mt-0.5"
               onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}>
               <option value="">الكل</option>
               <option value="open">مفتوح</option>
+              <option value="completed">مكتمل</option>
               <option value="closed">مقفل</option>
               <option value="archived">مؤرشف</option>
             </Select>
@@ -363,7 +411,7 @@ export function FilesGrid({
               {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </Select>
           </label>
-          <div className="col-span-2 flex items-end sm:col-span-2 lg:col-span-2">
+          <div className="col-span-2 flex items-end lg:col-span-1">
             <Button size="sm" variant="ghost" onClick={() => setFilters(EMPTY_FILTERS)}>
               <Icon.close /> مسح الفلاتر
             </Button>
@@ -579,8 +627,9 @@ export function FilesGrid({
 function formatEditable(row: FileRow, key: string): string {
   const v = row[key];
   if (v === null || v === undefined) return '';
-  if (key === 'selling_price' || key === 'estimated_cost') return String(v);
-  if (key === 'file_date') return String(v).slice(0, 10);
+  if (['selling_price', 'visa_unit_price', 'visa_unit_cost', 'persons'].includes(key)) return String(v);
+  if (['file_date', 'arrival_date'].includes(key)) return String(v).slice(0, 10);
+  if (key === 'file_type') return String(v); // 'regular' | 'visa_only'
   return String(v);
 }
 
@@ -610,12 +659,22 @@ function CellValue({ row, col, visual }: { row: FileRow; col: string; visual: st
   if (col === 'status') {
     const labels: Record<string, { l: string; tone: any }> = {
       open: { l: 'مفتوح', tone: 'paid' },
+      completed: { l: 'مكتمل', tone: 'profit' },
       closed: { l: 'مقفل', tone: 'neutral' },
       archived: { l: 'مؤرشف', tone: 'archived' },
       draft: { l: 'مسودة', tone: 'neutral' },
     };
     const meta = labels[String(value)] ?? labels.open;
     return <Badge tone={visual === 'loss' ? 'loss' : meta.tone}>{meta.l}</Badge>;
+  }
+  if (col === 'payment_status') {
+    return <Badge tone={paymentStatusTone(String(value)) as any}>{paymentStatusLabel(String(value))}</Badge>;
+  }
+  if (col === 'scope') {
+    return <Badge tone={value === 'BOTH' ? 'profit' : value === 'JO' ? 'due' : 'neutral'}>{scopeLabel(String(value))}</Badge>;
+  }
+  if (col === 'file_type') {
+    return <span className="text-ink-600 dark:text-ink-300">{fileTypeLabel(String(value))}</span>;
   }
   if (col === 'file_number') {
     return <Link href={`/files/${row.id}`} className="font-semibold text-brand-700 hover:underline dark:text-brand-200 ltr-force">{String(value)}</Link>;

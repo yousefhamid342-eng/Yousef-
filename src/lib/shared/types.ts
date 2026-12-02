@@ -19,6 +19,28 @@ export type FileRow = {
   due_date: string | null;
   status: 'draft' | 'open' | 'closed' | 'archived';
   notes: string | null;
+  /** EG | JO | BOTH — which country/countries the file belongs to. */
+  scope: 'EG' | 'JO' | 'BOTH';
+  nationality: string | null;
+  nationality_name: string | null;
+  /** Arrival date drives the file's month; visa files fall back to creation. */
+  arrival_date: string | null;
+  persons: number;
+  visa_unit_price: number | null;
+  visa_unit_cost: number | null;
+  month_start: string | null;
+  payment_status: 'unpaid' | 'partial' | 'paid' | 'overpaid' | 'late';
+  is_late: boolean;
+  /** Real cost split by country, from the cost lines only. */
+  cost_eg_usd: number;
+  cost_jo_usd: number;
+  cost_paid_usd: number;
+  received_eg_usd: number;
+  received_jo_usd: number;
+  /** Payments - receipts: negative means the client is ahead of the costs. */
+  cash_gap_usd: number;
+  paid_in_treasury_usd: number;
+  paid_in_bank_usd: number;
   selling_currency: 'USD' | 'EGP';
   selling_price: number;
   selling_rate: number;
@@ -198,3 +220,55 @@ export type FilesReport = {
 
 export type ApiOk<T> = { data: T };
 export type ApiErr = { error: { code: string; message: string } };
+
+/* ------------------------------------------------------------ accounting v2 --- */
+
+/** Country/currency pair the server uses to resolve a treasury box. */
+export type CountryRow = { code: string; name_ar: string; name_en: string; currency: 'USD' | 'EGP' };
+export type NationalityRow = { code: string; name_ar: string; name_en: string; sort_order: number };
+
+/** One real cost line. The sum of these IS the file's cost. */
+export type FileCost = {
+  id: string;
+  amount: number;
+  currency: 'USD' | 'EGP';
+  exchange_rate: number;
+  amount_usd: number;
+  paid_amount: number;
+  remaining: number;
+  status: 'unpaid' | 'partial' | 'paid' | 'void';
+  is_void: boolean;
+  country_code: 'EG' | 'JO';
+  cost_type: string;
+  supplier: string | null;
+  description: string | null;
+  cost_date: string | null;
+  due_date: string | null;
+};
+
+/** Payment channel: cash in a box, or a bank transfer. */
+export type Method = 'cash' | 'bank';
+
+export type MonthOption = { label: string; month_start: string; files_count?: number };
+
+/** Per-file client account — the five figures the spec asks for. */
+export type ClientAccount = {
+  selling_price_usd: number;
+  amount_paid: number;
+  paid_in_treasury_usd: number;
+  paid_in_bank_usd: number;
+  remaining_customer_usd: number;
+  overpayment_usd: number;
+  status: string;
+};
+
+/** Where the money actually went inside a file: profit vs. cash deficit. */
+export type FilePnl = {
+  selling_usd: number;
+  actual_cost_usd: number;
+  net_profit_usd: number;
+  is_loss: boolean;
+  cash_gap_usd: number;
+  cost_paid_usd: number;
+  remaining_unpaid_costs_usd: number;
+};
