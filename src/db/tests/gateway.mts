@@ -138,10 +138,16 @@ const [boot] = await query<{ r: { categories: unknown[]; treasuries: unknown[] }
   [token],
 );
 check('api bootstrap returns categories', (boot.r.categories ?? []).length === 14, boot.r.categories);
+// 0014 retires the wrong-currency twins of Jordan/Visa: they stay in the table
+// for their history (is_active = false) and are never offered as usable boxes.
+const boxes = (boot.r.treasuries ?? []) as { name: string; currency: string; is_active: boolean }[];
+check('api bootstrap returns the treasuries', boxes.length === 10, boxes.map((t) => t.name));
+check('eight boxes are usable', boxes.filter((t) => t.is_active).length === 8, boxes.filter((t) => t.is_active));
 check(
-  'api bootstrap returns treasuries',
-  (boot.r.treasuries ?? []).length === 9,
-  (boot.r.treasuries ?? []).map((t: { name: string }) => t.name),
+  'the retired EGP twins are inactive',
+  boxes.filter((t) => (t.name === 'الأردن' || t.name === 'فيزا') && t.currency === 'EGP')
+    .every((t) => t.is_active === false),
+  boxes,
 );
 
 const [made] = await query<{ r: { id: string; selling_price: string } }>(
